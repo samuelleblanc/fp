@@ -137,6 +137,12 @@ class gui:
                    or when the map first loads. _update_nightshade removes the old artist, adds a new
                    Nightshade for the current UTC datetime, clears figure_bg_cache so cached
                    backgrounds are regenerated with the updated shading.
+        Modified: Samuel LeBlanc, 2026-11-30, Santa Cruz, CA
+                 - set_scrub_times: always recomputes range from flight-track utc/cumlegt even
+                   when no images are registered, so the scrub bar extent grows as waypoints are added.
+                 - _update_time_arrow: loops over all flights in lb.ex_arr and draws a
+                   FancyArrowPatch for each flight whose UTC range covers the scrubber time,
+                   using that flight's color; falls back to ex.color if colors list is short.
 
     """
     def __init__(self,line=None,root=None,noplt=False,debug=False):
@@ -4147,14 +4153,19 @@ class toolbar_with_measure(NavigationToolbar2TkAgg):
     def set_scrub_times(self, times):
         'Update registered image times; expand scale range to include them and redraw ticks'
         self._scrub_times = times
-        if times:
+        try:
             cur_from = float(self._scrub_scale.cget('from'))
             cur_to = float(self._scrub_scale.cget('to'))
-            t_min = min(times[0][0], cur_from)
-            flight_maxt = cur_from+self.g.line.ex.cumlegt[-1]
-            t_max = max(times[-1][0], cur_to,flight_maxt)
+            t0 = float(self.g.line.ex.utc[0])
+            flight_maxt = t0 + self.g.line.ex.cumlegt[-1]
+            t_min = min([t0] + [h for h, _ in times])
+            t_max = max([flight_maxt] + [h for h, _ in times])
+            t_min = min(t_min, cur_from)
+            t_max = max(t_max, cur_to)
             if t_min != cur_from or t_max != cur_to:
                 self._scrub_scale.config(from_=t_min, to=t_max)
+        except Exception:
+            pass
         self.draw_ticks()
 
     def draw_ticks(self):
@@ -4203,7 +4214,7 @@ class toolbar_with_measure(NavigationToolbar2TkAgg):
         self._update_time_arrow(snapped)
 
     def _update_time_arrow(self, utc_hours):
-        'Draw a FancyArrowPatch following the geodetic flight path at utc_hours'
+        'Draw a FancyArrowPatch for every flight path in ex_arr at utc_hours'
         import numpy as np
         import cartopy.crs as ccrs
         from matplotlib.patches import FancyArrowPatch
@@ -4214,65 +4225,71 @@ class toolbar_with_measure(NavigationToolbar2TkAgg):
         if self.g is None: return
         lb = self.g.line  # LineBuilder instance
         try:
-            ex = lb.ex
-            uu = ex.utc.astype(float)
-            laa = ex.lat.astype(float)
-            loo = ex.lon.astype(float)
-            if len(uu) < 2: return
+            from map_utils import midpoint, spherical_dist
+        except ModuleNotFoundError:
+            from .map_utils import midpoint, spherical_dist
+
+        def _bisect(lo0, la0, u0, lo1, la1, u1, levels):
+            'Recursively bisect a geodetic leg; returns (lons, lats, utcs) lists'
+            if levels <= 0:
+                return [lo0, lo1], [la0, la1], [u0, u1]
+            lom, lam = midpoint((lo0, la0), (lo1, la1))
+            um = (u0 + u1) / 2.0
+            ll, lal, ul = _bisect(lo0, la0, u0, lom, lam, um, levels - 1)
+            lr, lar, ur = _bisect(lom, lam, um, lo1, la1, u1, levels - 1)
+            return ll[:-1] + lr, lal[:-1] + lar, ul[:-1] + ur
+
+        src = ccrs.PlateCarree()
+        proj = self.m.ax.projection
+        utc_h = float(utc_hours)
+        dt = 1.0 / 30.0  # 2-min lookback gives local tangent direction
+
+        ex_list = getattr(lb, 'ex_arr', None) or [lb.ex]
+        for idx, ex in enumerate(ex_list):
             try:
-                from map_utils import midpoint, spherical_dist
-            except ModuleNotFoundError:
-                from .map_utils import midpoint, spherical_dist
+                uu = ex.utc.astype(float)
+                laa = ex.lat.astype(float)
+                loo = ex.lon.astype(float)
+                if len(uu) < 2: continue
+                # skip if utc_h is outside this flight's time range
+                if utc_h < uu[0] or utc_h > uu[-1]: continue
 
-            def _bisect(lo0, la0, u0, lo1, la1, u1, levels):
-                'Recursively bisect a geodetic leg; returns (lons, lats, utcs) lists'
-                if levels <= 0:
-                    return [lo0, lo1], [la0, la1], [u0, u1]
-                lom, lam = midpoint((lo0, la0), (lo1, la1))
-                um = (u0 + u1) / 2.0
-                ll, lal, ul = _bisect(lo0, la0, u0, lom, lam, um, levels - 1)
-                lr, lar, ur = _bisect(lom, lam, um, lo1, la1, u1, levels - 1)
-                return ll[:-1] + lr, lal[:-1] + lar, ul[:-1] + ur
+                # Densify every leg; target segments ≤ 75 km
+                lons_d, lats_d, utcs_d = [loo[0]], [laa[0]], [uu[0]]
+                for i in range(len(uu) - 1):
+                    d = float(spherical_dist([laa[i], loo[i]], [laa[i+1], loo[i+1]]))
+                    levels = max(0, int(np.ceil(np.log2(max(d / 75.0, 1.0)))))
+                    ll, lal, ul = _bisect(loo[i], laa[i], uu[i], loo[i+1], laa[i+1], uu[i+1], levels)
+                    lons_d.extend(ll[1:])
+                    lats_d.extend(lal[1:])
+                    utcs_d.extend(ul[1:])
 
-            # Densify every leg along the great-circle path via repeated bisection.
-            # Target: segments ≤ 75 km so np.interp follows the geodetic curve.
-            lons_d, lats_d, utcs_d = [loo[0]], [laa[0]], [uu[0]]
-            for i in range(len(uu) - 1):
-                d = float(spherical_dist([laa[i], loo[i]], [laa[i+1], loo[i+1]]))
-                levels = max(0, int(np.ceil(np.log2(max(d / 75.0, 1.0)))))
-                ll, lal, ul = _bisect(loo[i], laa[i], uu[i], loo[i+1], laa[i+1], uu[i+1], levels)
-                lons_d.extend(ll[1:])
-                lats_d.extend(lal[1:])
-                utcs_d.extend(ul[1:])
+                utcs_d = np.array(utcs_d)
+                lats_d = np.array(lats_d)
+                lons_d = np.array(lons_d)
 
-            utcs_d = np.array(utcs_d)
-            lats_d = np.array(lats_d)
-            lons_d = np.array(lons_d)
+                lat_to = float(np.interp(utc_h, utcs_d, lats_d))
+                lon_to = float(np.interp(utc_h, utcs_d, lons_d))
+                t_from = max(float(utcs_d[0]), utc_h - dt)
+                lat_from = float(np.interp(t_from, utcs_d, lats_d))
+                lon_from = float(np.interp(t_from, utcs_d, lons_d))
+                if abs(lon_to - lon_from) < 1e-7 and abs(lat_to - lat_from) < 1e-7: continue
 
-            utc_h = float(utc_hours)
-            dt = 1.0 / 30.0  # 2-min lookback gives local tangent direction
-            lat_to = float(np.interp(utc_h, utcs_d, lats_d))
-            lon_to = float(np.interp(utc_h, utcs_d, lons_d))
-            t_from = max(float(utcs_d[0]), utc_h - dt)
-            lat_from = float(np.interp(t_from, utcs_d, lats_d))
-            lon_from = float(np.interp(t_from, utcs_d, lons_d))
-            if abs(lon_to - lon_from) < 1e-7 and abs(lat_to - lat_from) < 1e-7: return
-            try:
-                arrow_color = self.g.colors[self.g.iactive.get()]
-            except (IndexError, AttributeError, TypeError):
-                arrow_color = 'yellow'
-            src = ccrs.PlateCarree()
-            proj = self.m.ax.projection
-            x_from, y_from = proj.transform_point(lon_from, lat_from, src)
-            x_to, y_to = proj.transform_point(lon_to, lat_to, src)
-            arrow = FancyArrowPatch(
-                (x_from, y_from), (x_to, y_to),
-                arrowstyle='->', mutation_scale=40,
-                color=arrow_color, linewidth=2.5, zorder=15)
-            self.m.ax.add_patch(arrow)
-            self.time_arrow_artists.append(arrow)
-        except Exception as e:
-            print('Problem drawing time arrow: {}'.format(e))
+                try:
+                    arrow_color = self.g.colors[idx]
+                except (IndexError, AttributeError, TypeError):
+                    arrow_color = getattr(ex, 'color', 'yellow')
+
+                x_from, y_from = proj.transform_point(lon_from, lat_from, src)
+                x_to, y_to = proj.transform_point(lon_to, lat_to, src)
+                arrow = FancyArrowPatch(
+                    (x_from, y_from), (x_to, y_to),
+                    arrowstyle='->', mutation_scale=40,
+                    color=arrow_color, linewidth=2.5, zorder=15)
+                self.m.ax.add_patch(arrow)
+                self.time_arrow_artists.append(arrow)
+            except Exception as e:
+                print('Problem drawing time arrow for flight {}: {}'.format(idx, e))
         try:
             self._update_nightshade(utc_hours)
             lb.get_bg(redraw=True)

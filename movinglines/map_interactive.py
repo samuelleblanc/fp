@@ -126,6 +126,9 @@ class LineBuilder:
                 - onrelease: call tb._update_nightshade(ex.utc[-1]) before canvas.draw() so the
                   Nightshade is refreshed to the active flight's latest time whenever a waypoint is
                   added or moved.
+        Modified: Samuel LeBlanc, 2026-11-30, Santa Cruz, CA
+                - onrelease: call tb.set_scrub_times after all three waypoint-add/modify branches
+                  so the scrub bar extent updates from the flight track even when no image is loaded.
 
     """
     def __init__(self, line,m=None,ex=None,verbose=False,tb=None, blit=True):
@@ -481,9 +484,9 @@ class LineBuilder:
             if self.ex:
                 self.ex.appends(self.lats[-1],self.lons[-1],alt=new_alt)
                 self.ex.calculate()
-                self.tb._scrub_scale.config(to=self.ex.utc.astype(float)[-1])
-                self.tb.draw_ticks()
                 self.ex.write_to_excel()
+        try: self.tb.set_scrub_times(self.tb._scrub_times)
+        except Exception: pass
         for lrc in self.line.range_circles:
             lrc.remove()
         for arc in self.line.range_cir_anno:
