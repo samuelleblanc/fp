@@ -107,6 +107,11 @@ class dict_position:
                  - Fix for first point of the file matches expected base speed for aircraft.
         Modified: Samuel LeBlanc, 2026-09-25, Santa Cruz, CA
                  - Move Special_points sheet back to last tab after adding a new flight path sheet.
+        Modified: Samuel LeBlanc, 2026-11-30, Santa Cruz, CA
+                 - Added atc_snap_alt() helper and updated get_alt() to snap cruise altitude to
+                   ATC hemispheric odd/even-thousand-ft rule based on leg bearing.
+                 - Added atc_altitude_rule flag support (read from platform.txt).
+                 - Moved mu.bearing() call to top of calculate() loop to avoid duplicate computation.
     """
     def __init__(self,lon0='14 38.717E',lat0='22 58.783S',speed=130.0,UTC_start=7.0,
                  UTC_conversion=+1.0,alt0=0.0,
@@ -409,13 +414,14 @@ class dict_position:
             self.speed[0] = self.speed_kts[0]/1.94384449246           
                 
         for i in range(self.n-1):
+            bear_i = mu.bearing([self.lat[i],self.lon[i]],[self.lat[i+1],self.lon[i+1]])
             self.dist[i+1] = mu.spherical_dist([self.lat[i],self.lon[i]],[self.lat[i+1],self.lon[i+1]])
             if np.isfinite(self.alt.astype(float)[i+1]):
                 self.alt_kft[i+1] = self.alt[i+1]*3.28084/1000.0
             elif np.isfinite(self.alt_kft.astype(float)[i+1]):
                 self.alt[i+1] = self.alt_kft[i+1]*1000.0/3.28084
             else:
-                self.alt[i+1] = self.get_alt(self.alt[0],self.alt[i])
+                self.alt[i+1] = self.get_alt(self.alt[0],self.alt[i],bearing=bear_i)
                 self.alt_kft[i+1] = self.alt[i+1]*3.28084/1000.0
             if np.isfinite(self.speed.astype(float)[i+1]) and np.isfinite(self.speed_kts.astype(float)[i+1]): #both are there, check if there are user changes
                 speed_kts_temp = self.speed[i+1]*1.94384449246
@@ -458,7 +464,7 @@ class dict_position:
             self.rate_of_turn = self.get_rate_of_turn(i)
             if not np.isfinite(self.rate_of_turn):
                 self.rate_of_turn = 2.4
-            self.bearing[i] = mu.bearing([self.lat[i],self.lon[i]],[self.lat[i+1],self.lon[i+1]])
+            self.bearing[i] = bear_i
             self.endbearing[i] = (mu.bearing([self.lat[i+1],self.lon[i+1]],[self.lat[i],self.lon[i]])+180)%360.0
             try:
                 self.bearing[i+1] = mu.bearing([self.lat[i+1],self.lon[i+1]],[self.lat[i+2],self.lon[i+2]])
@@ -558,14 +564,14 @@ class dict_position:
                 TAS = self.p_info['max_speed']
             if TAS > self.p_info['max_speed']:
                 TAS = self.p_info['max_speed']
-            if alt1>alt0+200.0:
+            if alt1>alt0+500.0:
                 TAS = TAS-self.p_info['descent_speed_decrease']        
         else:
             if self.platform=='p3':
                 TAS = 130.0+alt1/1000.0*7.5
                 if alt1>6000.0:
                     TAS = 130.0+6*7.5
-                if alt1>alt0+200.0:
+                if alt1>alt0+500.0:
                     TAS = TAS -15.0
             elif self.platform=='er2':
                 TAS = 70+alt0*0.0071
@@ -575,23 +581,42 @@ class dict_position:
             TAS = 130.0
         return TAS
 
-    def get_alt(self,alt0,alti):
+    def atc_snap_alt(self,alt_m,bearing_deg):
+        'Snap altitude [m] to ATC hemispheric odd/even-thousand-ft rule based on bearing [deg]'
+        alt_ft = alt_m*3.28084
+        parity = 1 if (bearing_deg%360) < 180 else 0  # 1=odd thousands (eastbound), 0=even (westbound)
+        base = int(alt_ft/1000)
+        candidates = [k*1000 for k in range(base-1,base+3) if k > 0 and (k%2)==parity]
+        return min(candidates, key=lambda x: abs(x-alt_ft))/3.28084
+
+    def get_alt(self,alt0,alti,bearing=None):
         'Program to guesstimate the cruising altitude'
+        use_atc = self.p_info.get('atc_altitude_rule', self.p_info.get('max_alt',0) > 7010.0)
         if alti!=alt0:
+            # If ATC rule is on and alti is a previously-snapped cruise altitude, re-snap for new bearing
+            if use_atc and bearing is not None and np.isfinite(bearing) and self.p_info.get('max_alt'):
+                max_alt = self.p_info['max_alt']
+                odd_snap = self.atc_snap_alt(max_alt, 90)
+                even_snap = self.atc_snap_alt(max_alt, 270)
+                if abs(alti - odd_snap) < 0.01 or abs(alti - even_snap) < 0.01:
+                    return self.atc_snap_alt(max_alt, bearing)
             return alti
         if self.p_info.get('max_alt'):
-            return self.p_info['max_alt']
+            alt = self.p_info['max_alt']
         else:
             if self.platform=='p3':
-                return 7500.0
+                alt = 7500.0
             elif self.platform=='er2':
-                return 19000.0
+                alt = 19000.0
             elif self.platform=='c130':
-                return 7500.0
+                alt = 7500.0
             elif self.platform=='dc8':
-                return 13000.0
+                alt = 13000.0
             else:
-                return alti
+                alt = alti
+        if use_atc and bearing is not None and np.isfinite(bearing):
+            alt = self.atc_snap_alt(alt, bearing)
+        return alt
         
     def calc_climb_time(self,alt0,alt1):
         """
