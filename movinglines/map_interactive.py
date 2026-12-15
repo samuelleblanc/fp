@@ -1401,6 +1401,9 @@ class LineBuilder:
     def draw_canvas(self,extra_points=[]):
         'Program to handle the blit technique or simply a redraw of the canvas'
         if self.blit:
+            if self.bg is None:
+                self.line.figure.canvas.draw()
+                return
             self.line.figure.canvas.restore_region(self.bg)
             self.line.axes.draw_artist(self.line)
             # Draw special-point annotations on top (they are not in self.bg)
