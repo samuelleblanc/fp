@@ -2198,7 +2198,7 @@ class gui:
                 self.baddmss.config(text='Remove MSS: {}'.format(out[i]['name']))
                 self.baddmss.config(command=self.gui_rm_mss,style='Bp.TButton')
             
-    def _add_SUA_via_WFS(self, cql_active, cql_24h, now_str):
+    def _add_SUA_via_WFS(self, cql_active, cql_24h, cql_undefined, now_str):
         'Fetch SUA GeoJSON via WFS and plot as vector patches; returns True on success'
         import urllib.request, urllib.parse, json, cartopy.crs as ccrs
         try:
@@ -2231,18 +2231,24 @@ class gui:
             geoms = []
             for f in fc['features']:
                 if not f.get('geometry'): continue
+                #filtering out training routes
+                if f.get('properties'): 
+                    airtype = str(f['properties'].get('airspace_type',"")).strip().upper()
+                    if airtype[0] in {"I", "V","S"}: continue
                 try:
                     geoms.append(shape(close_rings(f['geometry'])))
                 except Exception as eg:
                     print(f'SUA WFS skipping malformed feature {f.get("id","?")}: {eg}')
             return geoms
 
-        pb = ProgressWindow(self.root, total_steps=6, title='Loading SUA (WFS)')
+        pb = ProgressWindow(self.root, total_steps=7, title='Loading SUA (WFS)')
         try:
             pb.step('Fetching scheduled zones')
             geoms_green  = fetch_geoms(cql_24h)
             pb.step('Fetching active zones')
             geoms_active = fetch_geoms(cql_active)
+            pb.step('Fetching undefined zones')
+            geoms_undef = fetch_geoms(cql_undefined)
         except Exception as e:
             pb._close_window()
             print(f'SUA WFS fetch failed: {e}'); return False
@@ -2273,7 +2279,8 @@ class gui:
                 return out
             geoms_green  = clip_geoms(geoms_green)
             geoms_active = clip_geoms(geoms_active)
-            print(f'SUA WFS: {len(geoms_green)} scheduled, {len(geoms_active)} active after clipping')
+            geoms_undef = clip_geoms(geoms_undef)
+            print(f'SUA WFS: {len(geoms_green)} scheduled, {len(geoms_undef)} undefined, {len(geoms_active)} active after clipping')
 
             
             try:
@@ -2301,14 +2308,18 @@ class gui:
                     return result
             pb.step('Plotting scheduled zones')
             self.line.m.figure_under['SUA'] = safe_add(
-                geoms_green, facecolor=(0, 0.63, 0), edgecolor=(0, 0.45, 0),
-                alpha=0.05, linewidth=0.8, zorder=2)
+                geoms_green, facecolor=(0, 0.53, 0), edgecolor=(0, 0.35, 0),
+                alpha=0.1, linewidth=0.8, zorder=3)
             pb.step('Plotting active zones')
             self.line.m.figure_under['SUAactive'] = safe_add(
                 geoms_active, facecolor=(0.70, 0, 0), edgecolor=(0.50, 0, 0),
-                alpha=0.3, linewidth=0.8, zorder=3)
+                alpha=0.3, linewidth=0.8, zorder=4)
+            pb.step('Plotting undefined zones')
+            self.line.m.figure_under['SUAundef'] = safe_add(
+                geoms_undef, facecolor=(0.5, 0.5, 0), edgecolor=(0.70, 0.70, 0.0),
+                alpha=0.08, linewidth=1.0, zorder=2)
 
-            label = f'FAA SUA (WFS): active=dark-red, within 120h or undefined=green\n{now_str}'
+            label = f'FAA SUA (WFS): active=dark-red, within 120h=green, or undefined=yellow\n{now_str}'
             self.line.m.figure_under_text['SUA'] = self.line.m.ax.text(
                 0.0, -0.1, label, transform=self.line.m.ax.transAxes,
                 clip_on=False, color='grey')
@@ -2329,12 +2340,13 @@ class gui:
         now_str       = now_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
         future_str    = (now_utc + timedelta(hours=120)).strftime('%Y-%m-%dT%H:%M:%SZ')
         future24h_str = (now_utc + timedelta(hours=24)).strftime('%Y-%m-%dT%H:%M:%SZ')
-        cql_24h   = f"(start_time >= '{future24h_str}' AND end_time < '{future_str}') OR start_time IS NULL"
+        cql_undef = f"start_time IS NULL" # AND type NOT IN ('I', 'V')"
+        cql_24h   = f"(start_time >= '{now_str}' AND end_time < '{future_str}')"
         cql_active = f"start_time <= '{now_str}' AND end_time >= '{now_str}'"
 
         success = False
         if not getattr(self, 'sua_use_wms', False):
-            success = self._add_SUA_via_WFS(cql_active, cql_24h, now_str)
+            success = self._add_SUA_via_WFS(cql_active, cql_24h, cql_undef, now_str)
             if not success:
                 print('SUA WFS failed — falling back to WMS raster')
 
@@ -2353,6 +2365,8 @@ class gui:
             if not img_green: return
             img_active,_,_ = self.add_WMS(select_style_str='active', CQL_FILTER=cql_active, **wms_args)
             if not img_active: return
+            img_undef,_,_ = self.add_WMS(select_style_str='active',  CQL_FILTER=cql_undef,   **wms_args)
+            
 
             progressbar = ProgressWindow(self.root,total_steps=5,title='Loading SUA images')
             arr_g = np.array(img_green).copy()
@@ -2646,7 +2660,7 @@ class gui:
             self.setup_logging()
         
         if hires:
-            res = (8220,6160) if (bbox[2]-bbox[0])>100 else (2160,1680)
+            res = (6220,4060) if (bbox[2]-bbox[0])>100 else (2160,1680)
         #self.line.m.usestereformss = False
         if popup:
             tkMessageBox.showwarning('Downloading from internet','Trying to load data from {}\n with most current model/measurements'.format(website.split('/')[2]))
@@ -3153,6 +3167,10 @@ class gui:
         self.rm_WMS(name='SUA',button=self.baddsua,newcommand=self.gui_add_SUA_WMS,button_text='Special Use Airspace\n[USA]')
         try:
             self.rm_WMS(name='SUAactive',button=self.baddsua,newcommand=self.gui_add_SUA_WMS,button_text='Special Use Airspace\n[USA]')
+        except:
+            pass
+        try:
+            self.rm_WMS(name='SUAundef',button=self.baddsua,newcommand=self.gui_add_SUA_WMS,button_text='Special Use Airspace\n[USA]')
         except:
             pass
         self.line.get_bg(redraw=True)
@@ -4309,6 +4327,10 @@ class custom_toolbar(NavigationToolbar2TkAgg):
         
     def home(self,*args):
         'home function that will be used to overwrite the current home button'
+        try:
+            self.line.bg = None   # invalidate stale blit buffer before view reset
+        except AttributeError:
+            pass
         super(custom_toolbar,self).home(*args)
         s = 'home_event'
         event = Event(s, self)
