@@ -2211,22 +2211,71 @@ class gui:
                     '&outputformat=application%2Fjson&CQL_FILTER=')
 
         _headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+        def close_rings(gdict):
+            'Force-close polygon rings — GeoJSON allows implied closure but GEOS requires it'
+            t = gdict.get('type', '')
+            c = gdict.get('coordinates')
+            if not c: return gdict
+            if t == 'Polygon':
+                gdict = dict(gdict, coordinates=[[r+[r[0]] if r[0]!=r[-1] else r for r in c]])
+            elif t == 'MultiPolygon':
+                gdict = dict(gdict, coordinates=[[[r+[r[0]] if r[0]!=r[-1] else r for r in poly]
+                                                  for poly in mp] for mp in c])
+            return gdict
         def fetch_geoms(cql):
             url = wfs_base + urllib.parse.quote(cql)
             print(f'SUA WFS: {url}')
             req = urllib.request.Request(url, headers=_headers)
             with urllib.request.urlopen(req, timeout=60) as r:
                 fc = json.loads(r.read())
-            return [shape(f['geometry']) for f in fc['features'] if f.get('geometry')]
+            geoms = []
+            for f in fc['features']:
+                if not f.get('geometry'): continue
+                try:
+                    geoms.append(shape(close_rings(f['geometry'])))
+                except Exception as eg:
+                    print(f'SUA WFS skipping malformed feature {f.get("id","?")}: {eg}')
+            return geoms
 
+        pb = ProgressWindow(self.root, total_steps=6, title='Loading SUA (WFS)')
         try:
+            pb.step('Fetching scheduled zones')
             geoms_green  = fetch_geoms(cql_24h)
+            pb.step('Fetching active zones')
             geoms_active = fetch_geoms(cql_active)
         except Exception as e:
+            pb._close_window()
             print(f'SUA WFS fetch failed: {e}'); return False
 
         try:
+            from pyproj import Transformer
+            from shapely.geometry import box as shapely_box
+            pb.step('Clipping to map extent')
+            # get_extent(PlateCarree) always returns degrees regardless of map projection
             ax = self.line.m.ax
+            ll_lon, ur_lon, ll_lat, ur_lat = ax.get_extent(ccrs.PlateCarree())
+            _tr = Transformer.from_crs(4326, 3857, always_xy=True)
+            x0, y0 = _tr.transform(ll_lon, ll_lat)
+            x1, y1 = _tr.transform(ur_lon, ur_lat)
+            buf = max(abs(x1-x0), abs(y1-y0)) * 0.05
+            viewport = shapely_box(min(x0,x1)-buf, min(y0,y1)-buf,
+                                   max(x0,x1)+buf, max(y0,y1)+buf)
+            def clip_geoms(geom_list):
+                out = []
+                for g in geom_list:
+                    try:
+                        if not g.is_valid: g = g.buffer(0)
+                        if not g.intersects(viewport): continue
+                        clipped = g.intersection(viewport)
+                        if not clipped.is_empty: out.append(clipped)
+                    except Exception as ec:
+                        print(f'SUA WFS skipping unclippable geometry: {ec}')
+                return out
+            geoms_green  = clip_geoms(geoms_green)
+            geoms_active = clip_geoms(geoms_active)
+            print(f'SUA WFS: {len(geoms_green)} scheduled, {len(geoms_active)} active after clipping')
+
+            
             try:
                 self.line.m.figure_under
             except AttributeError:
@@ -2237,22 +2286,40 @@ class gui:
                 self.line.m.figure_under_text = {}
 
             webmerc = ccrs.epsg(3857)
-            self.line.m.figure_under['SUA'] = ax.add_geometries(
-                geoms_green, webmerc,
-                facecolor=(0, 0.63, 0), edgecolor=(0, 0.45, 0),
-                alpha=0.4, linewidth=0.8, zorder=2) if geoms_green else None
-            self.line.m.figure_under['SUAactive'] = ax.add_geometries(
-                geoms_active, webmerc,
-                facecolor=(0.70, 0, 0), edgecolor=(0.50, 0, 0),
-                alpha=0.6, linewidth=0.8, zorder=3) if geoms_active else None
+            def safe_add(geom_list, **kwargs):
+                'Try batch add_geometries; fall back one-by-one to skip any GEOS-invalid geometry'
+                if not geom_list: return None
+                try:
+                    return ax.add_geometries(geom_list, webmerc, **kwargs)
+                except Exception:
+                    result = None
+                    for g in geom_list:
+                        try:
+                            result = ax.add_geometries([g], webmerc, **kwargs)
+                        except Exception as eg:
+                            print(f'SUA WFS: skipping one geometry during plot: {eg}')
+                    return result
+            pb.step('Plotting scheduled zones')
+            self.line.m.figure_under['SUA'] = safe_add(
+                geoms_green, facecolor=(0, 0.63, 0), edgecolor=(0, 0.45, 0),
+                alpha=0.05, linewidth=0.8, zorder=2)
+            pb.step('Plotting active zones')
+            self.line.m.figure_under['SUAactive'] = safe_add(
+                geoms_active, facecolor=(0.70, 0, 0), edgecolor=(0.50, 0, 0),
+                alpha=0.3, linewidth=0.8, zorder=3)
 
             label = f'FAA SUA (WFS): active=dark-red, within 120h or undefined=green\n{now_str}'
             self.line.m.figure_under_text['SUA'] = self.line.m.ax.text(
                 0.0, -0.1, label, transform=self.line.m.ax.transAxes,
                 clip_on=False, color='grey')
+            pb._show_completion_animation(text='SUA loaded.')
             self.line.get_bg(redraw=True)
+            pb.close_immediately()
             return True
         except Exception as e:
+            pb._close_window()
+            import traceback
+            traceback.print_exc()
             print(f'SUA WFS plot failed: {e}'); return False
 
     def gui_add_SUA_WMS(self):
