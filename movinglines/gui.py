@@ -82,6 +82,10 @@ class gui:
                  - gui_add_SUA_WMS: two-layer compositing — green for zones active within 24h (CQL time filter),
                    red (Active style) for currently active zones, composited with alpha_composite
                  - add_WMS: added select_style_str parameter to auto-select a WMS style by name
+        Modified: Samuel LeBlanc, 2026-12-14, Santa Cruz, CA
+                 - _add_SUA_via_WFS: new method — fetches GeoJSON from FAA WFS, plots crisp vector patches
+                   (green=scheduled within 120h, dark-red=active now) via cartopy add_geometries
+                 - gui_add_SUA_WMS: tries WFS first, falls back to WMS raster; toggle via self.sua_use_wms=True
 
     """
     def __init__(self,line=None,root=None,noplt=False,debug=False):
@@ -2194,45 +2198,121 @@ class gui:
                 self.baddmss.config(text='Remove MSS: {}'.format(out[i]['name']))
                 self.baddmss.config(command=self.gui_rm_mss,style='Bp.TButton')
             
+    def _add_SUA_via_WFS(self, cql_active, cql_24h, now_str):
+        'Fetch SUA GeoJSON via WFS and plot as vector patches; returns True on success'
+        import urllib.request, urllib.parse, json, cartopy.crs as ccrs
+        try:
+            from shapely.geometry import shape
+        except ImportError:
+            print('shapely not available — cannot use WFS path'); return False
+
+        wfs_base = ('https://sua.faa.gov/geoserver/wfs?SERVICE=WFS&version=1.1.0'
+                    '&request=GetFeature&typename=SUA%3Aschedule'
+                    '&outputformat=application%2Fjson&CQL_FILTER=')
+
+        _headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+        def fetch_geoms(cql):
+            url = wfs_base + urllib.parse.quote(cql)
+            print(f'SUA WFS: {url}')
+            req = urllib.request.Request(url, headers=_headers)
+            with urllib.request.urlopen(req, timeout=60) as r:
+                fc = json.loads(r.read())
+            return [shape(f['geometry']) for f in fc['features'] if f.get('geometry')]
+
+        try:
+            geoms_green  = fetch_geoms(cql_24h)
+            geoms_active = fetch_geoms(cql_active)
+        except Exception as e:
+            print(f'SUA WFS fetch failed: {e}'); return False
+
+        try:
+            ax = self.line.m.ax
+            try:
+                self.line.m.figure_under
+            except AttributeError:
+                self.line.m.figure_under = {}
+            try:
+                self.line.m.figure_under_text
+            except AttributeError:
+                self.line.m.figure_under_text = {}
+
+            webmerc = ccrs.epsg(3857)
+            self.line.m.figure_under['SUA'] = ax.add_geometries(
+                geoms_green, webmerc,
+                facecolor=(0, 0.63, 0), edgecolor=(0, 0.45, 0),
+                alpha=0.4, linewidth=0.8, zorder=2) if geoms_green else None
+            self.line.m.figure_under['SUAactive'] = ax.add_geometries(
+                geoms_active, webmerc,
+                facecolor=(0.70, 0, 0), edgecolor=(0.50, 0, 0),
+                alpha=0.6, linewidth=0.8, zorder=3) if geoms_active else None
+
+            label = f'FAA SUA (WFS): active=dark-red, within 120h or undefined=green\n{now_str}'
+            self.line.m.figure_under_text['SUA'] = self.line.m.ax.text(
+                0.0, -0.1, label, transform=self.line.m.ax.transAxes,
+                clip_on=False, color='grey')
+            self.line.get_bg(redraw=True)
+            return True
+        except Exception as e:
+            print(f'SUA WFS plot failed: {e}'); return False
+
     def gui_add_SUA_WMS(self):
-        'Button to add Special Use Airspace WMS - active now in red, within 24h in green'
+        'Button to add Special Use Airspace — WFS vector (default) or WMS raster fallback'
         from datetime import datetime, timedelta, timezone
-        from PIL import Image
-
-        bbo0 = self.line.m.convert_latlon(self.line.m.llcrnrlon,self.line.m.llcrnrlat)
-        bbo1 = self.line.m.convert_latlon(self.line.m.urcrnrlon,self.line.m.urcrnrlat)
-        bbox = (bbo0[0],bbo0[1],bbo1[0],bbo1[1])
-        sua_url = 'https://sua.faa.gov/geoserver/wms'
-        wms_args = dict(website=sua_url,printurl=True,notime=True,popup=False,
-                        hires=True,select_cont_str='schedule',bbox=bbox)
-
         now_utc = datetime.now(timezone.utc)
-        now_str = now_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
-        future_str = (now_utc + timedelta(hours=24)).strftime('%Y-%m-%dT%H:%M:%SZ')
-        cql_24h   = f"(start_time <= '{future_str}' AND end_time >= '{now_str}') OR start_time IS NULL"
+        now_str       = now_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+        future_str    = (now_utc + timedelta(hours=120)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        future24h_str = (now_utc + timedelta(hours=24)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        cql_24h   = f"(start_time >= '{future24h_str}' AND end_time < '{future_str}') OR start_time IS NULL"
         cql_active = f"start_time <= '{now_str}' AND end_time >= '{now_str}'"
 
-        # Pass CQL_FILTER as a direct kwarg (all-caps) so it reaches the URL verbatim;
-        # addfigure_under inverts alpha, so pre-invert here to cancel that out
-        print(f'SUA bbox (lon_ll,lat_ll,lon_ur,lat_ur): {bbox}')
-        img_green,label_green,_ = self.add_WMS(select_style_str='green',  CQL_FILTER=cql_24h,   **wms_args)
-        print(f'SUA img_green: {type(img_green).__name__}, mode={getattr(img_green,"mode",None)}, size={getattr(img_green,"size",None)}')
-        if not img_green: return
-        img_active,_,_          = self.add_WMS(select_style_str='active', CQL_FILTER=cql_active, **wms_args)
-        print(f'SUA img_active: {type(img_active).__name__}, mode={getattr(img_active,"mode",None)}, size={getattr(img_active,"size",None)}')
-        if not img_active: return
+        success = False
+        if not getattr(self, 'sua_use_wms', False):
+            success = self._add_SUA_via_WFS(cql_active, cql_24h, now_str)
+            if not success:
+                print('SUA WFS failed — falling back to WMS raster')
 
-        composite = Image.alpha_composite(img_green.convert('RGBA'), img_active.convert('RGBA'))
-        r0,g0,b0,a0 = composite.split()
-        composite = Image.merge('RGBA',(r0,g0,b0,a0.point(lambda p: 255-p)))
-        label = f'FAA SUA: active=red, within 24h=green\n{now_str}'
-        print(f'SUA composite mode={composite.mode}, size={composite.size}')
-        import cartopy.crs as ccrs
-        r = self.add_wms_images(img_active,False,name='SUA',alpha=0.5,text=label,
-                                ylim=[bbox[1],bbox[3]],xlim=[bbox[0],bbox[2]],
-                                transform=ccrs.PlateCarree())
-        print(f'SUA add_wms_images result: {r}')
-        if r:
+        if not success:
+            from PIL import Image
+            import numpy as np, cartopy.crs as ccrs
+            bbo0 = self.line.m.convert_latlon(self.line.m.llcrnrlon, self.line.m.llcrnrlat)
+            bbo1 = self.line.m.convert_latlon(self.line.m.urcrnrlon, self.line.m.urcrnrlat)
+            bbox = (bbo0[0],bbo0[1],bbo1[0],bbo1[1])
+            res = (4420,3260) if (bbox[2]-bbox[0])>60 else None
+            wms_args = dict(website='https://sua.faa.gov/geoserver/wms',printurl=True,
+                            notime=True,popup=False,hires=True,
+                            select_cont_str='schedule',bbox=bbox,res=res)
+            print(f'SUA WMS bbox: {bbox}')
+            img_green,_,_ = self.add_WMS(select_style_str='green',  CQL_FILTER=cql_24h,   **wms_args)
+            if not img_green: return
+            img_active,_,_ = self.add_WMS(select_style_str='active', CQL_FILTER=cql_active, **wms_args)
+            if not img_active: return
+
+            progressbar = ProgressWindow(self.root,total_steps=5,title='Loading SUA images')
+            arr_g = np.array(img_green).copy()
+            zm_g = arr_g[:,:,3] > 0
+            arr_g[zm_g,0]=0; arr_g[zm_g,1]=160; arr_g[zm_g,2]=0
+            img_green2 = Image.fromarray(arr_g,'RGBA')
+            progressbar.step('Making image green')
+            arr_a = np.array(img_active).copy()
+            zm_a = arr_a[:,:,3] > 0
+            arr_a[zm_a,0]=180; arr_a[zm_a,1]=0; arr_a[zm_a,2]=0
+            img_active2 = Image.fromarray(arr_a,'RGBA')
+            label = f'FAA SUA: active=dark-red, within 120h or undefined=green\n{now_str}'
+            r = self.add_wms_images(img_green2,False,name='SUA',text=label,alpha=1.0,
+                                    ylim=[bbox[1],bbox[3]],xlim=[bbox[0],bbox[2]],
+                                    transform=ccrs.PlateCarree())
+            progressbar.step('add green image')
+            self.line.get_bg(redraw=True)
+            progressbar.step('redraw')
+            r = self.add_wms_images(img_active2,False,name='SUAactive',text=None,alpha=0.5,
+                                    ylim=[bbox[1],bbox[3]],xlim=[bbox[0],bbox[2]],
+                                    transform=ccrs.PlateCarree())
+            progressbar.step('add active image')
+            progressbar._show_completion_animation(text='Done.')
+            progressbar._close_window()
+            success = r
+
+        if success:
             self.baddsua.config(text='Remove SUA')
             self.baddsua.config(command=self.gui_rm_SUA_WMS,style='Bp.TButton')
 
@@ -2482,7 +2562,7 @@ class gui:
         self.line.get_bg(redraw=True)
             
     def add_WMS(self,website='http://wms.gsfc.nasa.gov/cgi-bin/wms.cgi?project=GEOS.fp.fcst.inst1_2d_hwl_Nx',
-                printurl=False,notime=False,popup=False,cql_filter=None,hires=False,
+                printurl=False,notime=False,popup=False,cql_filter=None,hires=False,res=(1080,720),
                 vert_crs=False,mss_crs=False,xlim=None,ylim=None,bbox=None,select_cont_str=None,select_style_str=None,**kwargs): #GEOS.fp.fcst.inst1_2d_hwl_Nx'):
         'GUI handler for adding the figures from WMS support of GEOS'
         try:
@@ -2499,9 +2579,7 @@ class gui:
             self.setup_logging()
         
         if hires:
-            res = (2160,1680)
-        else:
-            res = (1080,720)
+            res = (8220,6160) if (bbox[2]-bbox[0])>100 else (2160,1680)
         #self.line.m.usestereformss = False
         if popup:
             tkMessageBox.showwarning('Downloading from internet','Trying to load data from {}\n with most current model/measurements'.format(website.split('/')[2]))
@@ -3006,6 +3084,11 @@ class gui:
     def gui_rm_SUA_WMS(self):
         'Button to add Special Use Airspace WMS layer'
         self.rm_WMS(name='SUA',button=self.baddsua,newcommand=self.gui_add_SUA_WMS,button_text='Special Use Airspace\n[USA]')
+        try:
+            self.rm_WMS(name='SUAactive',button=self.baddsua,newcommand=self.gui_add_SUA_WMS,button_text='Special Use Airspace\n[USA]')
+        except:
+            pass
+        self.line.get_bg(redraw=True)
             
     def gui_flt_module(self):
         'Program to load the flt_module files and select'
