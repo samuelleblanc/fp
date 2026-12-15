@@ -122,6 +122,9 @@ class LineBuilder:
                 - Performance: add resize_event handler to recapture blit background after window resize.
                 - Performance: fast-path label updates in update_labels to reuse annotations in-place when count unchanged.
                 - Performance: vectorize inverter_lonlat closure in build_basemap with transform_points.
+        Modified: Samuel LeBlanc, 2026-12-15, Santa Cruz, CA
+                - _finish_sp_polygon: delete the in-progress ghost vertex instead of committing it, so
+                  finishing a polygon discards the unconfirmed trailing point that followed the mouse.
 
     """
     def __init__(self, line,m=None,ex=None,verbose=False,tb=None, blit=True):
@@ -749,14 +752,14 @@ class LineBuilder:
         return None
 
     def _finish_sp_polygon(self):
-        'Finish polygon annotation mode (right-click or Escape): finalise any in-progress drag and exit mode'
+        'Finish polygon annotation mode (right-click or Escape): discard any in-progress drag vertex and exit mode'
         if self.sp_mode != 'polygon' and not self.sp_dragging and not self.sp_pending_drag:
             return  # nothing to do
         self.sp_pending_drag = False
-        if self.sp_dragging and self.sp:
-            # Commit the last dragged vertex position before exiting
+        if self.sp_dragging and self.sp and self.sp_drag_index is not None:
+            # Discard the ghost vertex that was following the mouse (never confirmed by release)
             try:
-                self.sp.write_to_excel()
+                self.sp.del_point(self.sp_drag_index)
             except Exception:
                 pass
             self.sp_dragging   = False

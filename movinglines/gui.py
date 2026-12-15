@@ -86,6 +86,9 @@ class gui:
                  - _add_SUA_via_WFS: new method — fetches GeoJSON from FAA WFS, plots crisp vector patches
                    (green=scheduled within 120h, dark-red=active now) via cartopy add_geometries
                  - gui_add_SUA_WMS: tries WFS first, falls back to WMS raster; toggle via self.sua_use_wms=True
+        Modified: Samuel LeBlanc, 2026-12-15, Santa Cruz, CA
+                - _finish_polygon: delegate to line._finish_sp_polygon() so the ghost vertex is deleted
+                  (not committed) and state cleanup is not duplicated.
 
     """
     def __init__(self,line=None,root=None,noplt=False,debug=False):
@@ -5137,19 +5140,8 @@ class Annotations_manager:
         self.refresh()
 
     def _finish_polygon(self):
-        'Finish polygon drawing: reset sp_mode, restore default format_coord, and redraw'
-        # Advance UI label to next polygon (uses sp_label which tracks the last placed vertex)
+        'Finish polygon drawing: discard any ghost vertex, reset state, advance label'
+        # Advance UI label before delegating (sp_label still points at the ghost vertex label)
         cur = getattr(self.line, 'sp_label', self.label_var.get()).strip()
+        self.line._finish_sp_polygon()
         self.label_var.set(self._next_polygon_label(cur))
-        self.line.sp_mode         = None
-        self.line.sp_pending_drag = False
-        try:
-            self.line.line.axes.format_coord = self.line.format_position_simple
-        except Exception:
-            pass
-        try:
-            self.line.get_bg(redraw=True)
-        except Exception as e:
-            print('Annotations_manager finish polygon redraw error: {}'.format(e))
-        self.refresh()
-        self.line.tb.set_message('Polygon finished.')
