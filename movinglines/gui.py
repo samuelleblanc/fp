@@ -89,6 +89,8 @@ class gui:
         Modified: Samuel LeBlanc, 2026-12-15, Santa Cruz, CA
                 - _finish_polygon: delegate to line._finish_sp_polygon() so the ghost vertex is deleted
                   (not committed) and state cleanup is not duplicated.
+                - gui_saveas2kml, gui_save2kml, and the Save All path now pass sp=self.line.sp to
+                  save2kml so annotations are included in the KML output.
 
     """
     def __init__(self,line=None,root=None,noplt=False,debug=False):
@@ -208,8 +210,8 @@ class gui:
         filename = self.gui_file_save(ext='.kml',ftype=[('All files','*,*'),('KML','*.kml')])
         if not filename: return
         self.kmlfilename = filename
-        self.line.ex.save2kml(filename=self.kmlfilename)
-        
+        self.line.ex.save2kml(filename=self.kmlfilename, sp=getattr(self.line, 'sp', None))
+
     def gui_save2kml(self):
         'Calls the save2kml excel_interface method'
         if not self.line:
@@ -219,7 +221,7 @@ class gui:
             self.stopandquit()
             print('Problem with kmlfilename')
             return
-        self.line.ex.save2kml(filename=self.kmlfilename)
+        self.line.ex.save2kml(filename=self.kmlfilename, sp=getattr(self.line, 'sp', None))
 
     def gui_save_txt(self):
         'Calls the save2txt excel_interface method'
@@ -1057,7 +1059,7 @@ class gui:
             slides.append(dict(title='Annotations Summary (Drop Sondes & Special Points)', table=ann_table))
         print('Saving kml file to :'+f_name+'.kml')
         self.kmlfilename = f_name+'.kml'
-        self.line.ex.save2kml(filename=self.kmlfilename)
+        self.line.ex.save2kml(filename=self.kmlfilename, sp=getattr(self.line, 'sp', None))
         self.return_map(legend,grey_index)
         
         #now save all the figures onto at common powerpoint
