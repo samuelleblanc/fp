@@ -1,4 +1,4 @@
-{'Profile':'NURTURE2027','Plane_name':'N777',
+{'Profile':'NURTURE2027','Plane_name':'B777',
                  'Start_lon':'-76.36','Start_lat':'37.0833', 
                  'Lon_range':[-105,-45],'Lat_range':[28,88],
                  'UTC_start':12.0,'UTC_conversion':-5.0,

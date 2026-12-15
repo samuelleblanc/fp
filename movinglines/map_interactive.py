@@ -129,7 +129,9 @@ class LineBuilder:
         Modified: Samuel LeBlanc, 2026-11-30, Santa Cruz, CA
                 - onrelease: call tb.set_scrub_times after all three waypoint-add/modify branches
                   so the scrub bar extent updates from the flight track even when no image is loaded.
-
+        Modified: Samuel LeBlanc, 2026-12-15, Santa Cruz, CA
+                - _finish_sp_polygon: delete the in-progress ghost vertex instead of committing it, so
+                  finishing a polygon discards the unconfirmed trailing point that followed the mouse.
     """
     def __init__(self, line,m=None,ex=None,verbose=False,tb=None, blit=True):
         """
@@ -762,14 +764,14 @@ class LineBuilder:
         return None
 
     def _finish_sp_polygon(self):
-        'Finish polygon annotation mode (right-click or Escape): finalise any in-progress drag and exit mode'
+        'Finish polygon annotation mode (right-click or Escape): discard any in-progress drag vertex and exit mode'
         if self.sp_mode != 'polygon' and not self.sp_dragging and not self.sp_pending_drag:
             return  # nothing to do
         self.sp_pending_drag = False
-        if self.sp_dragging and self.sp:
-            # Commit the last dragged vertex position before exiting
+        if self.sp_dragging and self.sp and self.sp_drag_index is not None:
+            # Discard the ghost vertex that was following the mouse (never confirmed by release)
             try:
-                self.sp.write_to_excel()
+                self.sp.del_point(self.sp_drag_index)
             except Exception:
                 pass
             self.sp_dragging   = False
@@ -1414,6 +1416,9 @@ class LineBuilder:
     def draw_canvas(self,extra_points=[]):
         'Program to handle the blit technique or simply a redraw of the canvas'
         if self.blit:
+            if self.bg is None:
+                self.line.figure.canvas.draw()
+                return
             self.line.figure.canvas.restore_region(self.bg)
             self.line.axes.draw_artist(self.line)
             # Draw special-point annotations on top (they are not in self.bg)

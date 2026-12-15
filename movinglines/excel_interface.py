@@ -112,6 +112,10 @@ class dict_position:
                    ATC hemispheric odd/even-thousand-ft rule based on leg bearing.
                  - Added atc_altitude_rule flag support (read from platform.txt).
                  - Moved mu.bearing() call to top of calculate() loop to avoid duplicate computation.
+        Modified: Samuel LeBlanc, 2026-12-15, Santa Cruz, CA
+                 - save2kml: accepts optional sp (special_points) and writes annotations folder via
+                   new print_sp_kml(); drop sondes, free-form, and polygon groups each get their
+                   own KML sub-folder with styled placemarks and polygon rings.
     """
     def __init__(self,lon0='14 38.717E',lat0='22 58.783S',speed=130.0,UTC_start=7.0,
                  UTC_conversion=+1.0,alt0=0.0,
@@ -1378,9 +1382,11 @@ class dict_position:
                     if not getattr(self,attr):
                         setattr(self,attr,0.0)
                 
-    def save2kml(self,filename=None):
+    def save2kml(self,filename=None,sp=None):
         """
-        Program to save the points contained in the spreadsheet to a kml file
+        Program to save the points contained in the spreadsheet to a kml file.
+        sp: optional special_points instance; if provided, annotations are written
+            into an 'Annotations' folder.
         """
         import simplekml
         #from xlwings import Sheet
@@ -1398,9 +1404,12 @@ class dict_position:
             filenamenet = filename+'_net.kml'
             #self.netkml.save(filenamenet)
         self.kml = simplekml.Kml()
-            
+
         color_cycle = ['red','blue','green','cyan','magenta','yellow','black','lightcoral','teal','darkviolet','orange']
+        flight_j = 0  # separate color index that only advances for real flight-path sheets
         for j in range(self.wb.sheets.count):
+            if self.wb.sheets(j+1).name == 'Special_points':
+                continue
             self.switchsheet(j)
             self.name = self.wb.sheets(j+1).name
             self.check_xl()
@@ -1410,9 +1419,16 @@ class dict_position:
             else:
                 self.kmlfolder = self.kml
             #self.kml.document = simplekml.Folder(name = self.name)
-            self.print_points_kml(self.kmlfolder,color=color_cycle[j])
-            self.print_path_kml(self.kmlfolder,color=self.color,j=j)
-        
+            self.print_points_kml(self.kmlfolder,color=color_cycle[flight_j])
+            self.print_path_kml(self.kmlfolder,color=self.color,j=flight_j)
+            flight_j += 1
+
+        if sp is not None and len(sp.lat) > 0:
+            try:
+                self.print_sp_kml(self.kml.newfolder(name='Annotations'), sp)
+            except Exception as e:
+                print('Annotations KML export error: {}'.format(e))
+
         # try to move the folder styles into the document styles:
         try:
             for substyle in self.kml.allstyles:
@@ -1499,9 +1515,122 @@ class dict_position:
             s.linestyle.color = cls[j]
             s.linestyle.width = 4.0
             path.style = s
-        except:          
+        except:
             path.style.linestyle.color = cls[j]
             path.style.linestyle.width = 4.0
+
+    def print_sp_kml(self, folder, sp):
+        """
+        Write special_points annotations (drop sondes, free-form, polygons) into folder.
+        Drop sondes and free-form points become styled placemarks; polygons become both
+        a filled KML Polygon ring and individual vertex placemarks, grouped by label prefix.
+        """
+        import simplekml
+
+        # KML colors: aabbggrr
+        COLOR_DS   = simplekml.Color.goldenrod   # drop_sonde
+        COLOR_FF   = simplekml.Color.magenta     # free_form
+        COLOR_POLY = simplekml.Color.yellow      # polygon fill/edge
+
+        def _icon_style(color, scale=1.0, icon='placemark_circle'):
+            s = simplekml.Style()
+            s.iconstyle.icon.href = 'http://maps.google.com/mapfiles/kml/shapes/{}.png'.format(icon)
+            s.iconstyle.color = color
+            s.iconstyle.scale = scale
+            s.labelstyle.scale = 0.8
+            return s
+
+        def _hhmm(val):
+            'Format decimal hours as hh:mm string'
+            try:
+                v = float(val)
+                h = int(v); m = int(round((v - h) * 60))
+                if m == 60: h += 1; m = 0
+                return '{:02d}:{:02d}'.format(h, m)
+            except Exception:
+                return str(val)
+
+        # Collect polygon groups first (label prefix → list of indices)
+        poly_groups = {}
+        for i, (stype, lbl) in enumerate(zip(sp.sp_type, sp.label)):
+            if stype == 'polygon':
+                parts = lbl.rsplit('_', 1)
+                key = parts[0] if len(parts) == 2 and parts[1].isdigit() else lbl
+                poly_groups.setdefault(key, []).append(i)
+
+        poly_indices = {i for indices in poly_groups.values() for i in indices}
+
+        # Drop sonde sub-folder
+        ds_folder  = folder.newfolder(name='Drop Sondes')
+        ff_folder  = folder.newfolder(name='Free-form Points')
+        pol_folder = folder.newfolder(name='Polygons')
+
+        for i in range(len(sp.lat)):
+            stype   = sp.sp_type[i]
+            lbl     = sp.label[i]
+            la, lo  = float(sp.lat[i]), float(sp.lon[i])
+            comment = sp.comments[i] if i < len(sp.comments) else ''
+            nwp     = sp.nearest_wp[i] if i < len(sp.nearest_wp) else ''
+            nwp_d   = float(sp.nearest_wp_dist[i]) if i < len(sp.nearest_wp_dist) else 0.0
+
+            if stype == 'drop_sonde':
+                # Interpolate release altitude from the associated flight path segment
+                alt_m = 0.0
+                try:
+                    ex = sp._find_ex(sp.aircraft_tab[i])
+                    if ex and len(ex.alt) >= 2:
+                        si = int(sp.seg_i[i]) if i < len(sp.seg_i) else 0
+                        sf = float(sp.seg_frac[i]) if i < len(sp.seg_frac) else 0.0
+                        si = max(0, min(si, len(ex.alt) - 2))
+                        alt_m = float(ex.alt[si]) + sf * (float(ex.alt[si + 1]) - float(ex.alt[si]))
+                except Exception:
+                    pass
+                pnt = ds_folder.newpoint(name=lbl)
+                pnt.coords = [(lo, la, alt_m * 10.0)]
+                pnt.altitudemode = simplekml.AltitudeMode.relativetoground
+                pnt.extrude = 1
+                pnt.style  = _icon_style(simplekml.Color.yellow, icon='star', scale=3.0)
+                pnt.description = (
+                    'Type: drop_sonde\nAircraft: {}\nAlt[kft]: {:.1f}\nCumLegT: {}\nLegT: {}\n'
+                    'LegDist[km]: {:.2f}\nNearestWP: {} ({:.2f} km)\nComment: {}'
+                ).format(sp.aircraft_tab[i], alt_m / 304.8, _hhmm(sp.cumlegt[i]), _hhmm(sp.legt[i]),
+                         float(sp.legdist[i]), nwp, nwp_d, comment)
+
+            elif stype == 'free_form':
+                pnt = ff_folder.newpoint(name=lbl)
+                pnt.coords = [(lo, la, 0)]
+                pnt.style  = _icon_style(COLOR_FF)
+                pnt.description = (
+                    'Type: free_form\nNearestWP: {} ({:.2f} km)\nComment: {}'
+                ).format(nwp, nwp_d, comment)
+
+            # polygon vertex placemarks handled below in group loop
+
+        # Polygon groups: one KML Polygon ring + vertex placemarks per group
+        for grp_key, indices in poly_groups.items():
+            grp_folder = pol_folder.newfolder(name=grp_key)
+            coords_ll  = [(float(sp.lon[j]), float(sp.lat[j]), 0) for j in indices]
+            # Vertex placemarks
+            for rank, j in enumerate(indices, 1):
+                vp = grp_folder.newpoint(name=sp.label[j])
+                vp.coords = [(float(sp.lon[j]), float(sp.lat[j]), 0)]
+                vp.style  = _icon_style(COLOR_POLY, scale=0.7)
+                vp.description = 'Polygon: {}\nVertex: {}\nComment: {}'.format(
+                    grp_key, rank, sp.comments[j] if j < len(sp.comments) else '')
+            # Filled polygon ring (needs ≥3 vertices; close the ring)
+            if len(coords_ll) >= 3:
+                pol = grp_folder.newpolygon(name=grp_key)
+                pol.outerboundaryis = coords_ll + [coords_ll[0]]
+                s = simplekml.Style()
+                s.polystyle.color  = simplekml.Color.changealpha('60', COLOR_POLY)
+                s.polystyle.fill   = 1
+                s.linestyle.color  = COLOR_POLY
+                s.linestyle.width  = 2.0
+                pol.style = s
+                first_i = indices[0]
+                pol.description = 'Polygon group: {}\nVertices: {}\nComment: {}'.format(
+                    grp_key, len(indices),
+                    sp.comments[first_i] if first_i < len(sp.comments) else '')
 
     def openGoogleEarth(self,filename=None):
         """

@@ -143,6 +143,15 @@ class gui:
                  - _update_time_arrow: loops over all flights in lb.ex_arr and draws a
                    FancyArrowPatch for each flight whose UTC range covers the scrubber time,
                    using that flight's color; falls back to ex.color if colors list is short.
+        Modified: Samuel LeBlanc, 2026-12-14, Santa Cruz, CA
+                 - _add_SUA_via_WFS: new method — fetches GeoJSON from FAA WFS, plots crisp vector patches
+                   (green=scheduled within 120h, dark-red=active now) via cartopy add_geometries
+                 - gui_add_SUA_WMS: tries WFS first, falls back to WMS raster; toggle via self.sua_use_wms=True
+        Modified: Samuel LeBlanc, 2026-12-15, Santa Cruz, CA
+                - _finish_polygon: delegate to line._finish_sp_polygon() so the ghost vertex is deleted
+                  (not committed) and state cleanup is not duplicated.
+                - gui_saveas2kml, gui_save2kml, and the Save All path now pass sp=self.line.sp to
+                  save2kml so annotations are included in the KML output.
 
     """
     def __init__(self,line=None,root=None,noplt=False,debug=False):
@@ -266,8 +275,8 @@ class gui:
         filename = self.gui_file_save(ext='.kml',ftype=[('All files','*,*'),('KML','*.kml')])
         if not filename: return
         self.kmlfilename = filename
-        self.line.ex.save2kml(filename=self.kmlfilename)
-        
+        self.line.ex.save2kml(filename=self.kmlfilename, sp=getattr(self.line, 'sp', None))
+
     def gui_save2kml(self):
         'Calls the save2kml excel_interface method'
         if not self.line:
@@ -277,7 +286,7 @@ class gui:
             self.stopandquit()
             print('Problem with kmlfilename')
             return
-        self.line.ex.save2kml(filename=self.kmlfilename)
+        self.line.ex.save2kml(filename=self.kmlfilename, sp=getattr(self.line, 'sp', None))
 
     def gui_save_txt(self):
         'Calls the save2txt excel_interface method'
@@ -1149,7 +1158,7 @@ class gui:
             slides.append(dict(title='Annotations Summary (Drop Sondes & Special Points)', table=ann_table))
         print('Saving kml file to :'+f_name+'.kml')
         self.kmlfilename = f_name+'.kml'
-        self.line.ex.save2kml(filename=self.kmlfilename)
+        self.line.ex.save2kml(filename=self.kmlfilename, sp=getattr(self.line, 'sp', None))
         self.return_map(legend,grey_index)
         
         #now save all the figures onto at common powerpoint
@@ -2481,45 +2490,202 @@ class gui:
             n_mss = sum(1 for k in self.figure_registry if k.startswith('MSS_'))
             self.baddmss.config(text='MSS ({})'.format(n_mss), command=self.gui_add_MSS, style='Bp.TButton')
             
+    def _add_SUA_via_WFS(self, cql_active, cql_24h, cql_undefined, now_str):
+        'Fetch SUA GeoJSON via WFS and plot as vector patches; returns True on success'
+        import urllib.request, urllib.parse, json, cartopy.crs as ccrs
+        try:
+            from shapely.geometry import shape
+        except ImportError:
+            print('shapely not available — cannot use WFS path'); return False
+
+        wfs_base = ('https://sua.faa.gov/geoserver/wfs?SERVICE=WFS&version=1.1.0'
+                    '&request=GetFeature&typename=SUA%3Aschedule'
+                    '&outputformat=application%2Fjson&CQL_FILTER=')
+
+        _headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+        def close_rings(gdict):
+            'Force-close polygon rings — GeoJSON allows implied closure but GEOS requires it'
+            t = gdict.get('type', '')
+            c = gdict.get('coordinates')
+            if not c: return gdict
+            if t == 'Polygon':
+                gdict = dict(gdict, coordinates=[[r+[r[0]] if r[0]!=r[-1] else r for r in c]])
+            elif t == 'MultiPolygon':
+                gdict = dict(gdict, coordinates=[[[r+[r[0]] if r[0]!=r[-1] else r for r in poly]
+                                                  for poly in mp] for mp in c])
+            return gdict
+        def fetch_geoms(cql):
+            url = wfs_base + urllib.parse.quote(cql)
+            print(f'SUA WFS: {url}')
+            req = urllib.request.Request(url, headers=_headers)
+            with urllib.request.urlopen(req, timeout=60) as r:
+                fc = json.loads(r.read())
+            geoms = []
+            for f in fc['features']:
+                if not f.get('geometry'): continue
+                #filtering out training routes
+                if f.get('properties'): 
+                    airtype = str(f['properties'].get('airspace_type',"")).strip().upper()
+                    if airtype[0] in {"I", "V","S"}: continue
+                try:
+                    geoms.append(shape(close_rings(f['geometry'])))
+                except Exception as eg:
+                    print(f'SUA WFS skipping malformed feature {f.get("id","?")}: {eg}')
+            return geoms
+
+        pb = ProgressWindow(self.root, total_steps=7, title='Loading SUA (WFS)')
+        try:
+            pb.step('Fetching scheduled zones')
+            geoms_green  = fetch_geoms(cql_24h)
+            pb.step('Fetching active zones')
+            geoms_active = fetch_geoms(cql_active)
+            pb.step('Fetching undefined zones')
+            geoms_undef = fetch_geoms(cql_undefined)
+        except Exception as e:
+            pb._close_window()
+            print(f'SUA WFS fetch failed: {e}'); return False
+
+        try:
+            from pyproj import Transformer
+            from shapely.geometry import box as shapely_box
+            pb.step('Clipping to map extent')
+            # get_extent(PlateCarree) always returns degrees regardless of map projection
+            ax = self.line.m.ax
+            ll_lon, ur_lon, ll_lat, ur_lat = ax.get_extent(ccrs.PlateCarree())
+            _tr = Transformer.from_crs(4326, 3857, always_xy=True)
+            x0, y0 = _tr.transform(ll_lon, ll_lat)
+            x1, y1 = _tr.transform(ur_lon, ur_lat)
+            buf = max(abs(x1-x0), abs(y1-y0)) * 0.05
+            viewport = shapely_box(min(x0,x1)-buf, min(y0,y1)-buf,
+                                   max(x0,x1)+buf, max(y0,y1)+buf)
+            def clip_geoms(geom_list):
+                out = []
+                for g in geom_list:
+                    try:
+                        if not g.is_valid: g = g.buffer(0)
+                        if not g.intersects(viewport): continue
+                        clipped = g.intersection(viewport)
+                        if not clipped.is_empty: out.append(clipped)
+                    except Exception as ec:
+                        print(f'SUA WFS skipping unclippable geometry: {ec}')
+                return out
+            geoms_green  = clip_geoms(geoms_green)
+            geoms_active = clip_geoms(geoms_active)
+            geoms_undef = clip_geoms(geoms_undef)
+            print(f'SUA WFS: {len(geoms_green)} scheduled, {len(geoms_undef)} undefined, {len(geoms_active)} active after clipping')
+
+            
+            try:
+                self.line.m.figure_under
+            except AttributeError:
+                self.line.m.figure_under = {}
+            try:
+                self.line.m.figure_under_text
+            except AttributeError:
+                self.line.m.figure_under_text = {}
+
+            webmerc = ccrs.epsg(3857)
+            def safe_add(geom_list, **kwargs):
+                'Try batch add_geometries; fall back one-by-one to skip any GEOS-invalid geometry'
+                if not geom_list: return None
+                try:
+                    return ax.add_geometries(geom_list, webmerc, **kwargs)
+                except Exception:
+                    result = None
+                    for g in geom_list:
+                        try:
+                            result = ax.add_geometries([g], webmerc, **kwargs)
+                        except Exception as eg:
+                            print(f'SUA WFS: skipping one geometry during plot: {eg}')
+                    return result
+            pb.step('Plotting scheduled zones')
+            self.line.m.figure_under['SUA'] = safe_add(
+                geoms_green, facecolor=(0, 0.53, 0), edgecolor=(0, 0.35, 0),
+                alpha=0.1, linewidth=0.8, zorder=3)
+            pb.step('Plotting active zones')
+            self.line.m.figure_under['SUAactive'] = safe_add(
+                geoms_active, facecolor=(0.70, 0, 0), edgecolor=(0.50, 0, 0),
+                alpha=0.3, linewidth=0.8, zorder=4)
+            pb.step('Plotting undefined zones')
+            self.line.m.figure_under['SUAundef'] = safe_add(
+                geoms_undef, facecolor=(0.5, 0.5, 0), edgecolor=(0.70, 0.70, 0.0),
+                alpha=0.08, linewidth=1.0, zorder=2)
+
+            label = f'FAA SUA (WFS): active=dark-red, within 120h=green, or undefined=yellow\n{now_str}'
+            self.line.m.figure_under_text['SUA'] = self.line.m.ax.text(
+                0.0, -0.1, label, transform=self.line.m.ax.transAxes,
+                clip_on=False, color='grey')
+            pb._show_completion_animation(text='SUA loaded.')
+            self.line.get_bg(redraw=True)
+            pb.close_immediately()
+            return True
+        except Exception as e:
+            pb._close_window()
+            import traceback
+            traceback.print_exc()
+            print(f'SUA WFS plot failed: {e}'); return False
+
     def gui_add_SUA_WMS(self):
-        'Button to add Special Use Airspace WMS - active now in red, within 24h in green'
+        'Button to add Special Use Airspace — WFS vector (default) or WMS raster fallback'
         from datetime import datetime, timedelta, timezone
-        from PIL import Image
-
-        bbo0 = self.line.m.convert_latlon(self.line.m.llcrnrlon,self.line.m.llcrnrlat)
-        bbo1 = self.line.m.convert_latlon(self.line.m.urcrnrlon,self.line.m.urcrnrlat)
-        bbox = (bbo0[0],bbo0[1],bbo1[0],bbo1[1])
-        sua_url = 'https://sua.faa.gov/geoserver/wms'
-        wms_args = dict(website=sua_url,printurl=True,notime=True,popup=False,
-                        hires=True,select_cont_str='schedule',bbox=bbox)
-
         now_utc = datetime.now(timezone.utc)
-        now_str = now_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
-        future_str = (now_utc + timedelta(hours=24)).strftime('%Y-%m-%dT%H:%M:%SZ')
-        cql_24h   = f"(start_time <= '{future_str}' AND end_time >= '{now_str}') OR start_time IS NULL"
+        now_str       = now_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+        future_str    = (now_utc + timedelta(hours=120)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        future24h_str = (now_utc + timedelta(hours=24)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        cql_undef = f"start_time IS NULL" # AND type NOT IN ('I', 'V')"
+        cql_24h   = f"(start_time >= '{now_str}' AND end_time < '{future_str}')"
         cql_active = f"start_time <= '{now_str}' AND end_time >= '{now_str}'"
 
-        # Pass CQL_FILTER as a direct kwarg (all-caps) so it reaches the URL verbatim;
-        # addfigure_under inverts alpha, so pre-invert here to cancel that out
-        print(f'SUA bbox (lon_ll,lat_ll,lon_ur,lat_ur): {bbox}')
-        img_green,label_green,_ = self.add_WMS(select_style_str='green',  CQL_FILTER=cql_24h,   **wms_args)
-        print(f'SUA img_green: {type(img_green).__name__}, mode={getattr(img_green,"mode",None)}, size={getattr(img_green,"size",None)}')
-        if not img_green: return
-        img_active,_,_          = self.add_WMS(select_style_str='active', CQL_FILTER=cql_active, **wms_args)
-        print(f'SUA img_active: {type(img_active).__name__}, mode={getattr(img_active,"mode",None)}, size={getattr(img_active,"size",None)}')
-        if not img_active: return
+        success = False
+        if not getattr(self, 'sua_use_wms', False):
+            success = self._add_SUA_via_WFS(cql_active, cql_24h, cql_undef, now_str)
+            if not success:
+                print('SUA WFS failed — falling back to WMS raster')
 
-        composite = Image.alpha_composite(img_green.convert('RGBA'), img_active.convert('RGBA'))
-        r0,g0,b0,a0 = composite.split()
-        composite = Image.merge('RGBA',(r0,g0,b0,a0.point(lambda p: 255-p)))
-        label = f'FAA SUA: active=red, within 24h=green\n{now_str}'
-        print(f'SUA composite mode={composite.mode}, size={composite.size}')
-        import cartopy.crs as ccrs
-        r = self.add_wms_images(img_active,False,name='SUA',alpha=0.5,text=label,
-                                ylim=[bbox[1],bbox[3]],xlim=[bbox[0],bbox[2]],
-                                transform=ccrs.PlateCarree())
-        print(f'SUA add_wms_images result: {r}')
-        if r:
+        if not success:
+            from PIL import Image
+            import numpy as np, cartopy.crs as ccrs
+            bbo0 = self.line.m.convert_latlon(self.line.m.llcrnrlon, self.line.m.llcrnrlat)
+            bbo1 = self.line.m.convert_latlon(self.line.m.urcrnrlon, self.line.m.urcrnrlat)
+            bbox = (bbo0[0],bbo0[1],bbo1[0],bbo1[1])
+            res = (4420,3260) if (bbox[2]-bbox[0])>60 else None
+            wms_args = dict(website='https://sua.faa.gov/geoserver/wms',printurl=True,
+                            notime=True,popup=False,hires=True,
+                            select_cont_str='schedule',bbox=bbox,res=res)
+            print(f'SUA WMS bbox: {bbox}')
+            img_green,_,_ = self.add_WMS(select_style_str='green',  CQL_FILTER=cql_24h,   **wms_args)
+            if not img_green: return
+            img_active,_,_ = self.add_WMS(select_style_str='active', CQL_FILTER=cql_active, **wms_args)
+            if not img_active: return
+            img_undef,_,_ = self.add_WMS(select_style_str='active',  CQL_FILTER=cql_undef,   **wms_args)
+            
+
+            progressbar = ProgressWindow(self.root,total_steps=5,title='Loading SUA images')
+            arr_g = np.array(img_green).copy()
+            zm_g = arr_g[:,:,3] > 0
+            arr_g[zm_g,0]=0; arr_g[zm_g,1]=160; arr_g[zm_g,2]=0
+            img_green2 = Image.fromarray(arr_g,'RGBA')
+            progressbar.step('Making image green')
+            arr_a = np.array(img_active).copy()
+            zm_a = arr_a[:,:,3] > 0
+            arr_a[zm_a,0]=180; arr_a[zm_a,1]=0; arr_a[zm_a,2]=0
+            img_active2 = Image.fromarray(arr_a,'RGBA')
+            label = f'FAA SUA: active=dark-red, within 120h or undefined=green\n{now_str}'
+            r = self.add_wms_images(img_green2,False,name='SUA',text=label,alpha=1.0,
+                                    ylim=[bbox[1],bbox[3]],xlim=[bbox[0],bbox[2]],
+                                    transform=ccrs.PlateCarree())
+            progressbar.step('add green image')
+            self.line.get_bg(redraw=True)
+            progressbar.step('redraw')
+            r = self.add_wms_images(img_active2,False,name='SUAactive',text=None,alpha=0.5,
+                                    ylim=[bbox[1],bbox[3]],xlim=[bbox[0],bbox[2]],
+                                    transform=ccrs.PlateCarree())
+            progressbar.step('add active image')
+            progressbar._show_completion_animation(text='Done.')
+            progressbar._close_window()
+            success = r
+
+        if success:
             self.baddsua.config(text='Remove SUA')
             self.baddsua.config(command=self.gui_rm_SUA_WMS,style='Bp.TButton')
 
@@ -2769,8 +2935,9 @@ class gui:
         self.line.get_bg(redraw=True)
             
     def add_WMS(self,website='http://wms.gsfc.nasa.gov/cgi-bin/wms.cgi?project=GEOS.fp.fcst.inst1_2d_hwl_Nx',
-                printurl=False,notime=False,popup=False,cql_filter=None,hires=False,
+                printurl=False,notime=False,popup=False,cql_filter=None,hires=False,res=(1080,720),
                 vert_crs=False,mss_crs=False,xlim=None,ylim=None,bbox=None,select_cont_str=None,select_style_str=None,multi_time=False,**kwargs): #GEOS.fp.fcst.inst1_2d_hwl_Nx'):
+
         'GUI handler for adding the figures from WMS support of GEOS'
         try:
             from gui import Popup_list,inittime_sel_fx
@@ -2786,9 +2953,7 @@ class gui:
             self.setup_logging()
         
         if hires:
-            res = (2160,1680)
-        else:
-            res = (1080,720)
+            res = (6220,4060) if (bbox[2]-bbox[0])>100 else (2160,1680)
         #self.line.m.usestereformss = False
         if popup:
             tkMessageBox.showwarning('Downloading from internet','Trying to load data from {}\n with most current model/measurements'.format(website.split('/')[2]))
@@ -3353,6 +3518,15 @@ class gui:
     def gui_rm_SUA_WMS(self):
         'Button to add Special Use Airspace WMS layer'
         self.rm_WMS(name='SUA',button=self.baddsua,newcommand=self.gui_add_SUA_WMS,button_text='Special Use Airspace\n[USA]')
+        try:
+            self.rm_WMS(name='SUAactive',button=self.baddsua,newcommand=self.gui_add_SUA_WMS,button_text='Special Use Airspace\n[USA]')
+        except:
+            pass
+        try:
+            self.rm_WMS(name='SUAundef',button=self.baddsua,newcommand=self.gui_add_SUA_WMS,button_text='Special Use Airspace\n[USA]')
+        except:
+            pass
+        self.line.get_bg(redraw=True)
             
     def gui_flt_module(self):
         'Program to load the flt_module files and select'
@@ -4731,6 +4905,10 @@ class custom_toolbar(NavigationToolbar2TkAgg):
         
     def home(self,*args):
         'home function that will be used to overwrite the current home button'
+        try:
+            self.line.bg = None   # invalidate stale blit buffer before view reset
+        except AttributeError:
+            pass
         super(custom_toolbar,self).home(*args)
         s = 'home_event'
         event = Event(s, self)
@@ -5537,19 +5715,8 @@ class Annotations_manager:
         self.refresh()
 
     def _finish_polygon(self):
-        'Finish polygon drawing: reset sp_mode, restore default format_coord, and redraw'
-        # Advance UI label to next polygon (uses sp_label which tracks the last placed vertex)
+        'Finish polygon drawing: discard any ghost vertex, reset state, advance label'
+        # Advance UI label before delegating (sp_label still points at the ghost vertex label)
         cur = getattr(self.line, 'sp_label', self.label_var.get()).strip()
+        self.line._finish_sp_polygon()
         self.label_var.set(self._next_polygon_label(cur))
-        self.line.sp_mode         = None
-        self.line.sp_pending_drag = False
-        try:
-            self.line.line.axes.format_coord = self.line.format_position_simple
-        except Exception:
-            pass
-        try:
-            self.line.get_bg(redraw=True)
-        except Exception as e:
-            print('Annotations_manager finish polygon redraw error: {}'.format(e))
-        self.refresh()
-        self.line.tb.set_message('Polygon finished.')
