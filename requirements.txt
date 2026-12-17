@@ -1,7 +1,7 @@
 BeautifulSoup>=3.2.2
 beautifulsoup4>=4.15.0
 Cartopy>=0.23.0
-certifi>=2025.8.3
+certifi>=2026.10.18
 cfgrib
 flightplandb
 GDAL>=3.3.3
@@ -27,7 +27,7 @@ pywin32
 rasterio>=1.2.10
 Requests
 scipy>=1.10.1
-setuptools>=75.3.0
+setuptools>=84.1.0
 Shapely
 simplekml
 skyfield
