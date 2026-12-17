@@ -129,12 +129,12 @@
     'rate_of_turn':None,'turn_bank_angle':20.0,
     'warning':False,'pilot_format':'DD MM','atc_altitude_rule':False}
 {'Platform':'b777','names':['n777','777','N-777','N777','N577NA','B777','N577','b-777'],
-    'max_alt':13100.0,'base_speed':185.0,'speed_per_alt':0.0084,
-    'max_speed':247,'max_speed_alt':9000.0,'descent_speed_decrease':25.0,
-    'climb_vert_speed':52.5,'descent_vert_speed':-5.0,'alt_for_variable_vert_speed':8500.0,
-    'vert_speed_base':12.7,'vert_speed_per_alt':7.5e-05,
+    'max_alt':13100.0,'base_speed':105.0,'speed_per_alt':0.0111,
+    'max_speed':247,'max_speed_alt':11000.0,'descent_speed_decrease':19.2,
+    'climb_vert_speed':11.4,'descent_vert_speed':-6.3,'alt_for_variable_vert_speed':8500.0,
+    'vert_speed_base':12.9,'vert_speed_per_alt':2.9e-04,
     'rate_of_turn':None,'turn_bank_angle':20.0,
-    'warning':True,'pilot_format':'DD MM',
+    'warning':False,'pilot_format':'DD MM',
 	'preferred_file_format':['foreflight'],'atc_altitude_rule':True}
 {'Platform':'gv','names':['gv','GV','G-V','g-v','g v','G V','hiaper','HIAPER','ncar_gv'],
     'max_alt':15226.0,'base_speed':136.2,'speed_per_alt':0.0075,
