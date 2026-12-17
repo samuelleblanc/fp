@@ -210,6 +210,9 @@
         Modified: Samuel LeBlanc, 2026-09-25, Santa Cruz, CA
                 - Pass lines.ex_arr (not a new [wb] list) to special_points so sp.ex_arr stays in
                   sync when new aircraft are added.
+        Modified: Samuel LeBlanc, 2026-12-15, Santa Cruz, CA
+                - Added 'Remove day/night' toggle button at row=3 (between Coast buffer and NATS);
+                  all subsequent sidebar rows shifted down by one.
 
 """
 try:
@@ -722,78 +725,82 @@ def build_buttons(ui,lines,vertical=True):
     #g.baddfir.pack(in_=g.frame_airspace,padx=0,pady=0,side=tk.LEFT,anchor=tk.CENTER)
     g.baddfir.grid(in_=top_gui,padx=0,pady=0,row=2,column=1,  sticky='w'+'e'+'n'+'s')
     
+    g.btoggle_nightshade = ttk.Button(side_bar,text='Remove day/night',
+                         command = g.gui_toggle_nightshade)
+    g.btoggle_nightshade.grid(in_=top_gui,padx=0,pady=0,row=3,column=0,columnspan=2,sticky='w'+'e'+'n'+'s')
+
     g.baddnats = ttk.Button(side_bar,text='North Atlantic routes',
                          command = g.gui_add_NATS)
-    g.baddnats.grid(in_=top_gui,row=3,column=0,  sticky='w'+'e'+'n'+'s')
+    g.baddnats.grid(in_=top_gui,row=4,column=0,  sticky='w'+'e'+'n'+'s')
     g.baddpocats = ttk.Button(side_bar,text='Pacific-Oceanic routes',
                          command = g.gui_add_POCATS)
-    g.baddpocats.grid(in_=top_gui,padx=0,pady=0,row=3,column=1,  sticky='w'+'e'+'n'+'s')
-    
+    g.baddpocats.grid(in_=top_gui,padx=0,pady=0,row=4,column=1,  sticky='w'+'e'+'n'+'s')
+
     #g.frame_wms = ttk.Frame(top_gui)
     #g.frame_wms.pack(in_=top_gui,side=side,fill=tk.X,pady=2)
     g.baddwms = ttk.Button(side_bar,text='WMS layer',
                          command = g.gui_add_any_WMS)
     #g.baddwms.pack(in_=g.frame_wms,side=tk.LEFT,anchor=tk.CENTER)
-    g.baddwms.grid(in_=top_gui,padx=0,pady=0,row=4,column=0,  sticky='w'+'e'+'n'+'s')
+    g.baddwms.grid(in_=top_gui,padx=0,pady=0,row=5,column=0,  sticky='w'+'e'+'n'+'s')
     g.baddkml = ttk.Button(side_bar,text='KML/KMZ',
                          command = g.gui_add_kml)
     #g.baddkml.pack(in_=g.frame_wms,padx=0,pady=0,side=tk.LEFT,anchor=tk.CENTER)
-    g.baddkml.grid(in_=top_gui,padx=0,pady=0,row=4,column=1,  sticky='w'+'e'+'n'+'s')
-    
+    g.baddkml.grid(in_=top_gui,padx=0,pady=0,row=5,column=1,  sticky='w'+'e'+'n'+'s')
+
     g.baddmss = ttk.Button(side_bar,text='MSS models',
                          command = g.gui_add_MSS)
-    g.baddmss.grid(in_=top_gui,padx=0,pady=0,row=5,column=0,columnspan=2,sticky='w'+'e'+'n'+'s')
+    g.baddmss.grid(in_=top_gui,padx=0,pady=0,row=6,column=0,columnspan=2,sticky='w'+'e'+'n'+'s')
     #tk.Frame(side_bar,height=h,width=w,bg='black',relief='sunken'
     #         ).pack(in_=top_gui,side=side,padx=8,pady=5)
     tk.Frame(side_bar,height=h,width=w,bg='black',relief='sunken'
-             ).grid(in_=top_gui,padx=8,pady=5,row=6,column=0,columnspan=2,sticky=tk.W+tk.E)
-    
+             ).grid(in_=top_gui,padx=8,pady=5,row=7,column=0,columnspan=2,sticky=tk.W+tk.E)
+
     g.bupsat = ttk.Button(side_bar,text='Update sat.tle',
                          command = g.dummy_func)
     #g.baddsat.pack(in_=top_gui)
-    g.bupsat.grid(in_=top_gui,row=7,column=0,  sticky='w'+'e'+'n'+'s')
+    g.bupsat.grid(in_=top_gui,row=8,column=0,  sticky='w'+'e'+'n'+'s')
     g.bupsat.config(command=g.gui_update_tle)
     g.bconfig_folder = ttk.Button(side_bar,text='Open config\nfolder',
                          command = g.dummy_func)
     #g.baddaeronet.pack(in_=top_gui)
-    g.bconfig_folder.grid(in_=top_gui,row=7,  column=1,  sticky='w'+'e'+'n'+'s')
+    g.bconfig_folder.grid(in_=top_gui,row=8,  column=1,  sticky='w'+'e'+'n'+'s')
     g.bconfig_folder.config(command=g.gui_openconfig)
-    
+
     g.bheadwind = ttk.Button(side_bar,text='Calculate Headwinds',
                          command = g.dummy_func)
-    g.bheadwind.grid(in_=top_gui,padx=0,pady=0,row=8,column=0,columnspan=2,sticky='w'+'e'+'n'+'s')
+    g.bheadwind.grid(in_=top_gui,padx=0,pady=0,row=9,column=0,columnspan=2,sticky='w'+'e'+'n'+'s')
     g.bheadwind.config(command=g.gui_get_headwind)
-             
+
     tk.Frame(side_bar,height=h,width=w,bg='black',relief='sunken'
-             ).grid(in_=top_gui,padx=8,pady=5,row=9,column=0,columnspan=2,sticky=tk.W+tk.E)
+             ).grid(in_=top_gui,padx=8,pady=5,row=10,column=0,columnspan=2,sticky=tk.W+tk.E)
     #ttk.Label(side_bar,text='from local images:').pack(in_=top_gui,side=tk.BOTTOM)
     #g.frame_boc = ttk.Frame(top_gui)
     #g.frame_boc.pack(in_=top_gui,side=side,fill=tk.X,pady=2)
     g.baddbocachica = ttk.Button(side_bar,text='Forecast\nfrom Bocachica',
                          command = g.gui_addbocachica)
     #g.baddbocachica.pack(in_=g.frame_boc,padx=0,pady=0,side=tk.LEFT,anchor=tk.CENTER)
-    g.baddbocachica.grid(in_=top_gui,padx=0,pady=0,row=10,column=0,  sticky='w'+'e'+'n'+'s')
+    g.baddbocachica.grid(in_=top_gui,padx=0,pady=0,row=11,column=0,  sticky='w'+'e'+'n'+'s')
     g.baddtrajectory = ttk.Button(side_bar,text='trajectory\nImage',
                          command = g.gui_addtrajectory)
     #g.baddtrajectory.pack(in_=g.frame_boc,padx=0,pady=0,side=tk.LEFT,anchor=tk.CENTER)
-    g.baddtrajectory.grid(in_=top_gui,padx=0,pady=0,row=10,column=1,  sticky='w'+'e'+'n'+'s')
+    g.baddtrajectory.grid(in_=top_gui,padx=0,pady=0,row=11,column=1,  sticky='w'+'e'+'n'+'s')
     g.baddfigure = ttk.Button(side_bar,text='image',
                          command = g.gui_addfigure)
     #g.baddfigure.pack(in_=top_gui)
-    g.baddfigure.grid(in_=top_gui,padx=0,pady=0,row=11,column=0,columnspan=2,  sticky='w'+'e'+'n'+'s')
+    g.baddfigure.grid(in_=top_gui,padx=0,pady=0,row=12,column=0,columnspan=2,  sticky='w'+'e'+'n'+'s')
     g.figure_buttons_frame = ttk.Frame(side_bar)
-    g.figure_buttons_frame.grid(in_=top_gui,padx=0,pady=0,row=12,column=0,columnspan=2,  sticky='w'+'e'+'n'+'s')
+    g.figure_buttons_frame.grid(in_=top_gui,padx=0,pady=0,row=13,column=0,columnspan=2,  sticky='w'+'e'+'n'+'s')
     g.baddtidbit = ttk.Button(side_bar,text='Tropical tidbit',
                          command = g.gui_addtidbit)
     #g.baddtidbit.pack(in_=top_gui)
-    g.baddtidbit.grid(in_=top_gui,padx=0,pady=0,row=13,column=0,columnspan=2,  sticky='w'+'e'+'n'+'s')
+    g.baddtidbit.grid(in_=top_gui,padx=0,pady=0,row=14,column=0,columnspan=2,  sticky='w'+'e'+'n'+'s')
 
     tk.Frame(side_bar,height=h,width=w,bg='black',relief='sunken'
-             ).grid(in_=top_gui,padx=8,pady=5,row=14,column=0,columnspan=2,sticky=tk.W+tk.E)
+             ).grid(in_=top_gui,padx=8,pady=5,row=15,column=0,columnspan=2,sticky=tk.W+tk.E)
     quit_style = ttk.Style()
     quit_style.configure('B3.TButton',background='lightcoral',foreground='darkred')
     ttk.Button(side_bar,text='Quit',command=g.stopandquit,style='B3.TButton'
-              ).grid(in_=top_gui,padx=8,pady=5,row=15,column=0,columnspan=2,sticky=tk.W+tk.E)
+              ).grid(in_=top_gui,padx=8,pady=5,row=16,column=0,columnspan=2,sticky=tk.W+tk.E)
     g.active_style = ttk.Style()
     g.active_style.configure('Ba.TButton',background='grey',foreground='black')
     g.pressed_style = ttk.Style()

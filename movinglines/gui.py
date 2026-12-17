@@ -152,6 +152,18 @@ class gui:
                   (not committed) and state cleanup is not duplicated.
                 - gui_saveas2kml, gui_save2kml, and the Save All path now pass sp=self.line.sp to
                   save2kml so annotations are included in the KML output.
+                - gui_toggle_nightshade: toggle day/night shading visibility; button label flips between
+                  'Remove day/night' (grey, shading on) and 'Add day/night' (blue, shading off).
+        Modified: Samuel LeBlanc, 2026-12-17, Santa Cruz, CA
+                - Scrubber fast-blit: _update_time_arrow gains fast= parameter; fast=True blits arrows
+                  on top of the existing cached bg without touching nightshade or calling canvas.draw().
+                - _on_time_scrub uses fast=True during drag and schedules a 100 ms debounced
+                  _settle_time_arrow (fast=False) that rebuilds nightshade + bg cache on settle.
+                - _settle_after_id tracks the pending after() id so rapid slider moves cancel and
+                  reschedule the settle rather than queuing multiple full redraws.
+                - _nightshade_enabled flag added; _update_nightshade returns early when False.
+                - gui_toggle_nightshade sets _nightshade_enabled to match the new artist visibility
+                  so the scrubber never redraws nightshade while it is toggled off.
 
     """
     def __init__(self,line=None,root=None,noplt=False,debug=False):
@@ -2604,7 +2616,7 @@ class gui:
                 alpha=0.1, linewidth=0.8, zorder=3)
             pb.step('Plotting active zones')
             self.line.m.figure_under['SUAactive'] = safe_add(
-                geoms_active, facecolor=(0.70, 0, 0), edgecolor=(0.50, 0, 0),
+                geoms_active, facecolor=(1.0, 0.498, 0.314), edgecolor=(0.50, 0, 0),
                 alpha=0.3, linewidth=0.8, zorder=4)
             pb.step('Plotting undefined zones')
             self.line.m.figure_under['SUAundef'] = safe_add(
@@ -2786,8 +2798,41 @@ class gui:
             self.coast.remove()
         self.baddcoast.config(text='Coast buffer')
         self.baddcoast.config(command=self.gui_addcoast,style=self.bg)
-        self.line.get_bg(redraw=True)        
-            
+        self.line.get_bg(redraw=True)
+
+    def gui_toggle_nightshade(self):
+        'Toggle day/night shading visibility; button label and style reflect current state'
+        tb = getattr(self.line, 'tb', None)
+        if tb is None:
+            return
+        artist = getattr(tb, 'nightshade_artist', None)
+        if artist is None:
+            # Nightshade not yet drawn — enable and draw it at the current scrub time
+            tb._nightshade_enabled = True
+            try:
+                t = float(tb._scrub_var.get())
+            except Exception:
+                t = float(self.line.ex.utc[0])
+            tb._update_nightshade(t)
+            self.btoggle_nightshade.config(text='Remove day/night', style=self.bg)
+        else:
+            # Toggle visibility
+            try:
+                artist.set_visible(not artist.get_visible())
+            except Exception:
+                pass
+            visible = False
+            try:
+                visible = artist.get_visible()
+            except Exception:
+                pass
+            tb._nightshade_enabled = visible
+            if visible:
+                self.btoggle_nightshade.config(text='Remove day/night', style=self.bg)
+            else:
+                self.btoggle_nightshade.config(text='Add day/night', style='Bp.TButton')
+        self.line.get_bg(redraw=True)
+
     def gui_add_NATS(self,color='tan'):
         'Button function to add NATS tracks'
         try:
@@ -4254,6 +4299,8 @@ class toolbar_with_measure(NavigationToolbar2TkAgg):
         self._last_scrub_snap = None
         self.time_arrow_artists = []
         self.nightshade_artist = None
+        self._nightshade_enabled = True   # False when user clicks 'Add day/night'
+        self._settle_after_id = None      # pending after() id for debounced settle redraw
         self._build_scrub_widgets()
 
     # -------------------- TIME SCRUBBER --------------------
@@ -4296,7 +4343,9 @@ class toolbar_with_measure(NavigationToolbar2TkAgg):
         self._update_nightshade(t0)
 
     def _update_nightshade(self, utc_hours):
-        'Replace Nightshade artist for utc_hours (alpha=0.07); clears figure_bg_cache'
+        'Replace Nightshade artist for utc_hours (alpha=0.07); clears figure_bg_cache. No-op when nightshade is toggled off.'
+        if not getattr(self, '_nightshade_enabled', True):
+            return
         try:
             from cartopy.feature.nightshade import Nightshade
             from datetime import datetime, timedelta
@@ -4373,7 +4422,7 @@ class toolbar_with_measure(NavigationToolbar2TkAgg):
         self._on_time_scrub(new_utc)
 
     def _on_time_scrub(self, value):
-        'Scrubber callback: update label; snap to 30-min grid; switch image and redraw arrow only on change'
+        'Scrubber callback: fast blit during drag; debounced full redraw (nightshade + bg rebuild) on settle'
         utc_h = float(value)
         hh = int(utc_h) % 24
         mm = int((utc_h % 1) * 60)
@@ -4385,10 +4434,18 @@ class toolbar_with_measure(NavigationToolbar2TkAgg):
         if self._scrub_times and self.g is not None:
             nearest = min(self._scrub_times, key=lambda x: abs(x[0] - snapped))
             self.g._switch_figure(nearest[1])
-        self._update_time_arrow(snapped)
+        # Fast path: blit arrow on top of cached background without touching nightshade or bg
+        self._update_time_arrow(snapped, fast=True)
+        # Debounce: cancel any pending settle and schedule a new one (100 ms)
+        if self._settle_after_id is not None:
+            try: self._scrub_scale.after_cancel(self._settle_after_id)
+            except: pass
+        self._settle_after_id = self._scrub_scale.after(100, lambda: self._settle_time_arrow(snapped))
 
-    def _update_time_arrow(self, utc_hours):
-        'Draw a FancyArrowPatch for every flight path in ex_arr at utc_hours'
+    def _update_time_arrow(self, utc_hours, fast=False):
+        '''Draw a FancyArrowPatch for every flight at utc_hours.
+        fast=True: blit arrows on top of the existing cached bg (no nightshade update, no bg rebuild).
+        fast=False: full path — update nightshade, rebuild bg cache, then blit.'''
         import numpy as np
         import cartopy.crs as ccrs
         from matplotlib.patches import FancyArrowPatch
@@ -4425,10 +4482,8 @@ class toolbar_with_measure(NavigationToolbar2TkAgg):
                 laa = ex.lat.astype(float)
                 loo = ex.lon.astype(float)
                 if len(uu) < 2: continue
-                # skip if utc_h is outside this flight's time range
                 if utc_h < uu[0] or utc_h > uu[-1]: continue
 
-                # Densify every leg; target segments ≤ 75 km
                 lons_d, lats_d, utcs_d = [loo[0]], [laa[0]], [uu[0]]
                 for i in range(len(uu) - 1):
                     d = float(spherical_dist([laa[i], loo[i]], [laa[i+1], loo[i+1]]))
@@ -4465,10 +4520,19 @@ class toolbar_with_measure(NavigationToolbar2TkAgg):
             except Exception as e:
                 print('Problem drawing time arrow for flight {}: {}'.format(idx, e))
         try:
-            self._update_nightshade(utc_hours)
-            lb.get_bg(redraw=True)
-            lb.draw_canvas()
+            if fast:
+                # Blit arrows on top of the existing cached bg — no canvas.draw()
+                lb.draw_canvas(extra_points=self.time_arrow_artists)
+            else:
+                self._update_nightshade(utc_hours)
+                lb.get_bg(redraw=True)
+                lb.draw_canvas()
         except: pass
+
+    def _settle_time_arrow(self, utc_hours):
+        'Debounced settle: rebuild nightshade + bg cache after scrub drag ends'
+        self._settle_after_id = None
+        self._update_time_arrow(utc_hours, fast=False)
 
     # -------------------- MEASURE TOOL --------------------
     def measure(self, *args):
