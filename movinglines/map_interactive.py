@@ -1487,7 +1487,7 @@ class LineBuilder:
         
         return combined,distances
         
-def make_projection(profile,debug=False):
+def make_projection(profile, extra_kwargs=None, debug=False):
     'function to ensure that only the appropriate properties of the projection gets passed'
     try:
         from map_interactive import pll
@@ -1501,23 +1501,24 @@ def make_projection(profile,debug=False):
     lat0 = profile.get('lat_0', profile.get('central_latitude', 90 if name == 'NorthPolarStereo'
                                             else (-90 if name == 'SouthPolarStereo' else 0)))
 
-    # Candidate kwargs (we’ll filter to what the class actually accepts)
+    # Candidate kwargs (we'll filter to what the class actually accepts)
     raw_kwargs = {
         'central_longitude': pll(lon0),
         'central_latitude': pll(lat0),          # used by Stereographic (not the PolarStereo shortcuts)
         'true_scale_latitude': pll(lat0),       # used by North/SouthPolarStereo and Stereographic
     }
+    if extra_kwargs:
+        raw_kwargs.update(extra_kwargs)
 
     accepted = set(inspect.signature(proj_cls.__init__).parameters.keys())
     kwargs = {k: v for k, v in raw_kwargs.items() if k in accepted and v is not None}
-    
+
     if debug:
         print(f"Projection: {name}")
         print(f"Accepted params: {accepted}")
         print(f"Raw kwargs: {raw_kwargs}")
         print(f"Filtered kwargs: {kwargs}")
-    
-    
+
     return proj_cls(**kwargs)
     
 def get_center_lonlat(proj, default_lon=0.0, default_lat=90.0):
