@@ -4,6 +4,12 @@
                  'UTC_start':12.0,'UTC_conversion':-5.0,
                  'start_alt':4,'proj':'LambertAzimuthalEqualArea','lat_0':60.0,'lon_0':-75.0,
 				 'waypoint_format':'{x.name[0]}{x.datestr.split("-")[2]}{w:02d}'}
+{'Profile':'NURTURE-Calif','Plane_name':'B777',
+                 'Start_lon':'-121.29721','Start_lat':'38.55531',
+                 'Lon_range':[-175,-115],'Lat_range':[10,60],
+                 'UTC_start':17.0,'UTC_conversion':-8.0,
+                 'start_alt':30.0,
+				 'waypoint_format':'{x.name[0]}{x.datestr.split("-")[2]}{w:02d}'}
 {'Profile':'INSPYRE-ER2','Plane_name':'ER2',
                  'Start_lon':'111.367513W','Start_lat':'47.480439N',
                  'Lon_range':[-123,-95],'Lat_range':[35,55],
