@@ -1,6 +1,6 @@
 # Name:
 
-Moving Lines, version 1.70
+Moving Lines, version 1.71 (December 2026)
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.1478125.svg)](https://doi.org/10.5281/zenodo.1478125)
 
@@ -128,6 +128,69 @@ Takes advantage of clickable map for creating a flight plan, and already existin
     2) Select the image file
     3) if prompts, select the most appropriate image style, if not then use the 'manual' selection and follow those prompts to indicate projection and image file corners.
     4) wait a few moments for image to appear, if not use the 'image' button. Not all image files are compatible, however most .png work.
+
+## Adding multiple images and switching between them
+    Multiple images can be loaded simultaneously and toggled on the map using compact chip buttons.
+    
+    *Via WMS layer button:*
+    1) Press 'WMS layer' and load a layer as usual. Each loaded layer is registered as a separate image chip.
+    2) Load additional WMS layers (different times, levels, or products) — each appends a new chip.
+    
+    *Via MSS models button:*
+    1) Press 'MSS models', select a model and time step. The image is registered with its valid time.
+    2) Load additional MSS layers for different forecast times — each is added as a separate chip.
+    3) Use the time scrubber bar (below the chip buttons) to scrub through the loaded forecast times and see the aircraft position arrow update accordingly.
+    
+    *Via image button (local files):*
+    1) Press the 'image' button and load one image file, following the corner/projection prompts.
+    2) Repeat for additional image files — each is added as a separate chip.
+    3) You can also select multiple files at once in the file-open dialog where supported.
+    
+    Chips appear as small buttons below the 'image' button area; click any chip to switch the active image on the map.
+    Each chip shows a short product label; hovering shows the full layer name and valid time.
+    A tick checkbox on each chip includes or excludes that image from the time-scrubber range.
+    The × button on each chip removes that image.
+    When ≥2 tick-enabled images are loaded, the time scrubber bar activates and a tick-mark canvas shows each image's UTC position.
+    When saving (Save all, Save pptx, Save docx), one output file per loaded image is generated automatically.
+
+## Day/Night shading toggle
+    A light night-side shading (Nightshade) is drawn on the map to indicate the day/night terminator.
+    
+    1) The shading is added automatically when the map loads, based on the first flight's UTC time.
+    2) Press the 'Add day/night' button (sidebar, between Coast buffer and NATS) to toggle the shading on; press 'Remove day/night' to turn it off.
+    3) The shading updates dynamically as you move the time scrubber (dragging the scrubber uses a fast-blit path; the full redraw settles ~100 ms after you release).
+    4) The shading also refreshes whenever a new waypoint is added or moved, tracking the latest waypoint time of the active flight.
+    5) Toggling the shading off prevents any nightshade redraws during scrubber moves, which can speed up interaction on slower machines.
+
+## Adding and managing annotations (special points)
+    Annotations are non-flight-path markers stored in a dedicated 'Special_points' Excel tab.
+    Three types are supported: drop sonde locations, free-form points, and polygon sectors.
+    
+    *Opening the annotations manager:*
+    1) Press the 'Annotations' button in the toolbar to open the Annotations manager dialog.
+    
+    *Drop sonde locations (type: drop_sonde):*
+    1) In the Annotations manager, select type 'drop_sonde', enter a label (e.g. DS01), and choose the target aircraft tab.
+    2) Click 'Add point on map', then click the desired location on the flight track.
+       The point snaps to the nearest track leg; cumulative leg time and distance from the previous waypoint are computed automatically.
+    3) When waypoints are moved or added, drop sonde positions are updated to preserve their distance from the previous waypoint along the track.
+    4) Drop sonde markers appear on the map; the Excel 'Special_points' tab records label, type, lat, lon, aircraft tab, cumulative time, leg time, and leg distance.
+    
+    *Free-form points (type: free_form):*
+    1) Select type 'free_form', enter a label (e.g. FF01), and optionally choose an aircraft tab for reference.
+    2) Click 'Add point on map', then click anywhere on the map — the point is not snapped to any track.
+    3) The nearest waypoint and its distance are recorded in the Excel tab for reference.
+    
+    *Polygon sectors (type: polygon):*
+    1) Select type 'polygon' and enter a label prefix (e.g. pg01). Individual vertices are labelled pg01_01, pg01_02, etc.
+    2) Click 'Add point on map' and click successive vertices on the map to define the polygon outline.
+    3) Press 'Finish polygon' (or the corresponding button) to close the polygon; the ghost trailing vertex is discarded.
+    4) Multiple distinct polygons can be defined with different label prefixes (pg01, pg02, …).
+    5) Completed polygons are drawn as closed outlines on the map and exported to their own KML sub-folder when saving KML files.
+    
+    *KML export with annotations:*
+    - When saving KML ('Save KML' or 'Save all'), all loaded annotations are automatically included.
+    - Drop sondes, free-form points, and polygon groups each appear in a separate KML sub-folder with styled placemarks.
 
 ## Adding image corner definition for easier future loading.  
     1) open the file 'image_corners.json'. 
@@ -418,6 +481,56 @@ Takes advantage of clickable map for creating a flight plan, and already existin
                 - bug fix to missing alt value when saving for pilot excel
                 - added function to flip order of a set number of points
                 - fixed problem with turn types and wrong amount of delay
+        Modified: Samuel LeBlanc, v1.65, 2026-08-24, Santa Cruz, CA
+                - Added new specialpoints.py module for annotation management (drop sondes,
+                  free-form points, polygon sectors) with a dedicated 'Special_points' Excel tab.
+                - Added 'Annotations' toolbar button opening the annotation manager and add-point dialogs.
+                - Interactive map click-capture mode for placing annotations directly on the map.
+                - Removed stale pdb.set_trace() leftover from map_interactive.py.
+        Modified: Samuel LeBlanc, v1.66, 2026-09-25, Santa Cruz, CA
+                - Polygon grouping keyed on label prefix (pg01_01/pg01_02 → 'pg01') to support
+                  multiple independent polygon outlines.
+                - Added NearestWP and WPDist[km] columns to Special_points Excel tab.
+                - Special_points sheet pinned as last tab when new flight paths are added.
+                - Drop sonde position anchoring changed to km-distance-from-segment-start so
+                  positions are preserved correctly when waypoints are moved or inserted.
+        Modified: Samuel LeBlanc, v1.67, 2026-10-22, Santa Cruz, CA
+                - Special Use Airspace (SUA) WMS compositing: green layer for zones active within
+                  24 h (CQL time filter) + red layer for currently active zones, composited with alpha.
+                - add_WMS: added select_style_str parameter for auto-selecting a WMS style by name.
+        Modified: Samuel LeBlanc, v1.68, 2026-10-29, Santa Cruz, CA
+                - Multi-image switcher: loading multiple WMS, MSS, or local image files now registers
+                  each as a compact chip button (label + tick + close) below the image area.
+                - Clicking a chip switches the active map image; each chip shows the product name and
+                  a hover tooltip with the full layer name and valid UTC time.
+                - Time scrubber (slider + tick-mark canvas) activates once ≥2 tick-enabled images are
+                  loaded; spans min→max image UTC and updates the aircraft position arrow dynamically.
+                - Per-image blit background cache eliminates full canvas redraws on repeated image switches.
+                - Save all / Save pptx / Save docx generate one output file per registered image automatically.
+        Modified: Samuel LeBlanc, v1.69, 2026-11-09, Santa Cruz, CA
+                - Added Nightshade (cartopy.feature.nightshade) day/night shading to the map
+                  (alpha=0.07); updates on waypoint add/move and when the time scrubber moves.
+                - Nightshade is refreshed to the active flight's latest UTC time after each drag release.
+                - Time scrubber moved to toolbar_with_measure; scrub bar extent grows as waypoints are added
+                  even when no image is loaded.
+                - Aircraft arrow follows all loaded flights during scrubber moves; each uses its flight color.
+                - FancyArrowPatch position computed via per-leg geodetic bisection (≤75 km segments)
+                  for accurate great-circle tracking; heading lookback reduced from 15 min to 2 min.
+        Modified: Samuel LeBlanc, v1.70, 2026-12-15, Santa Cruz, CA
+                - Added 'Add day/night' / 'Remove day/night' toggle button in sidebar.
+                - KML export now includes annotations: drop sondes, free-form points, and polygon sectors
+                  each written to their own KML sub-folder with styled placemarks and polygon rings.
+                - SUA layer now attempts a WFS GeoJSON fetch first (crisp vector patches) with WMS raster
+                  as fallback; green for zones scheduled within 120 h, dark-red for currently active zones.
+                - Polygon finish now correctly discards the ghost trailing vertex rather than committing it.
+        Modified: Samuel LeBlanc, v1.71, 2026-12-17, Santa Cruz, CA
+                - Performance: time scrubber uses fast-blit (arrows only) during drag; full nightshade
+                  redraw deferred ~100 ms after scrubber release via debounced settle callback.
+                - Toggling nightshade off prevents scrubber from triggering nightshade redraws.
+                - ATC hemispheric odd/even-thousand-ft altitude-rule snapping added (atc_snap_alt);
+                  controlled by atc_altitude_rule flag in platform.txt.
+                - proj_tune.py projection tuner expanded to 21 projection types with dynamic
+                  projection-specific parameter sliders and manual entry fields.
 
 
 # To cite:
