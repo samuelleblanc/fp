@@ -16,7 +16,7 @@ Takes advantage of clickable map for creating a flight plan, and already existin
 # Install: 
 
 ## Install code from the anaconda package manager (recomended):
-1)  If you don't have a anaconda / miniconda / mamba install, please do so. Recommendation to install miniconda following this link [https://www.rho-signal-effective-analytics.com/modules/pre-course/miniconda-installation/].  
+1)  If you don't have a anaconda / miniconda / mamba install, please do so. Recommendation to install mini-forge. Older post no longer works but a quick search can reveal current install methods, or follow the FAQ for alternatives (like uv).
     Ensure that the base environment is activated: `conda activate`  
 2)  From the command line, create a new environment based on python 3.9, activate it, then install the movinglines package (using mamba is faster than conda).
 	```
